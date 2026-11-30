@@ -1,0 +1,32 @@
+# Build outputs and release archives.
+/target/
+/dist/
+
+# Locally prepared noise cancellation runtime and models.
+**/sidetone-cache/
+*.exe
+*.dll
+*.pdb
+*.node
+*.kef
+
+# Local diagnostics, temporary files, and environment secrets.
+*.log
+*.tmp
+*.rs.bk
+.env
+.env.*
+!.env.example
+
+# OS metadata.
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local QA captures and machine-specific diagnostics.
+/*-qa.png
+/verify-*.ps1
+/config.toml
+/preferences.toml
+/mixer-ui.toml
+/panel-positions.toml
