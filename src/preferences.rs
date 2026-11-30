@@ -80,6 +80,8 @@ pub struct Preferences {
     pub monitor: Shortcut,
     pub mixer: Shortcut,
     pub theme: ThemeMode,
+    pub wheel_tray: bool,
+    pub wheel_mixer: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -93,6 +95,8 @@ impl Default for Preferences {
                 key: b'M' as u32,
             },
             theme: ThemeMode::System,
+            wheel_tray: true,
+            wheel_mixer: false,
         }
     }
 }
@@ -233,6 +237,13 @@ impl Drop for Hotkeys {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_preferences_keep_mouse_defaults() {
+        let p: Preferences = toml::from_str("theme = \"dark\"").unwrap();
+        assert!(p.wheel_tray);
+        assert!(!p.wheel_mixer);
+        assert_eq!(p.theme, ThemeMode::Dark);
+    }
+    #[test]
     fn defaults_and_validation() {
         let p = Preferences::default();
         assert_eq!(p.mixer.display(), "Alt + M");
@@ -246,6 +257,8 @@ mod tests {
     fn preferences_roundtrip() {
         let mut p = Preferences::default();
         p.theme = ThemeMode::Light;
+        p.wheel_tray = false;
+        p.wheel_mixer = true;
         assert_eq!(
             toml::from_str::<Preferences>(&toml::to_string(&p).unwrap()).unwrap(),
             p

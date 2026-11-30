@@ -8,6 +8,7 @@ mod mixer_audio;
 mod mixer_icons;
 mod mixer_theme;
 mod mixer_ui;
+mod mouse_wheel;
 #[cfg(feature = "noise-cancellation")]
 mod noise_cancellation;
 mod output_menu;
@@ -168,6 +169,10 @@ fn run(cli: Cli) -> Result<()> {
         }
         return Ok(());
     }
+    if cli.quit {
+        popup::request_quit();
+        return Ok(());
+    }
     let recovery_test = cli.reconnect_test;
     let smoke_test = recovery_test || cli.smoke_test;
     let name: Vec<u16> = "Local\\SoundFlow.AudioMonitor\0".encode_utf16().collect();
@@ -185,6 +190,8 @@ fn run(cli: Cli) -> Result<()> {
         bail!("SoundFlow is already running");
     }
     LOG_ENABLED.store(cli.log, Ordering::Relaxed);
+    // Keep the UI apartment initialized throughout the life of all its COM objects.
+    let _ui_com = system_output::Com::new()?;
 
     // Create this thread's message queue before any callbacks can post to it.
     let thread_id = unsafe { GetCurrentThreadId() };
@@ -201,6 +208,7 @@ fn run(cli: Cli) -> Result<()> {
         }
     }));
     TrayIconEvent::set_event_handler(Some(move |event| {
+        mouse_wheel::observe(&event);
         if let TrayIconEvent::Click {
             button,
             button_state: MouseButtonState::Up,
@@ -336,11 +344,19 @@ fn run(cli: Cli) -> Result<()> {
     let icon = Icon::from_rgba(icon_image.into_raw(), width, height)?;
     let tray = TrayIconBuilder::new()
         .with_icon(icon)
+        .with_guid(mouse_wheel::TRAY_GUID)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_menu_on_right_click(false)
         .with_tooltip("SoundFlow")
         .build()?;
+    let mut wheel = mouse_wheel::TrayWheel::new(popup.hwnd(), &tray);
+    mouse_wheel::set_mixer(hotkeys.prefs.wheel_mixer);
+    if !smoke_test {
+        if let Err(e) = wheel.configure(hotkeys.prefs.wheel_tray) {
+            log(&format!("Tray wheel unavailable: {e}"));
+        }
+    }
     let mut tray_status = tray_status::Status::new();
     // A low-frequency timer reads only the default endpoint; no mixer/session
     // enumeration or audio capture runs for this tooltip.
@@ -469,7 +485,22 @@ fn run(cli: Cli) -> Result<()> {
                 popup::Action::ApplyPreferences(next) => {
                     let result = hotkeys.apply(next);
                     mixer_theme::set_mode(hotkeys.prefs.theme);
-                    popup.preference_result(result, &hotkeys.prefs, &hotkeys.status());
+                    mouse_wheel::set_mixer(hotkeys.prefs.wheel_mixer);
+                    let mut status = hotkeys.status();
+                    if let Err(e) = wheel.configure(hotkeys.prefs.wheel_tray) {
+                        log(&format!("Tray wheel unavailable: {e}"));
+                        if !status.is_empty() {
+                            status.push_str("; ");
+                        }
+                        status.push_str("Tray wheel unavailable");
+                    }
+                    popup.preference_result(result, &hotkeys.prefs, &status);
+                }
+                popup::Action::TrayWheel(steps) if hotkeys.prefs.wheel_tray => {
+                    match system_output::adjust_default_volume(steps) {
+                        Ok(level) => log(&format!("Tray wheel: Windows master volume {level}%")),
+                        Err(e) => log(&format!("Tray wheel volume: {e}")),
+                    }
                 }
                 popup::Action::SystemOutput => popup.system_output_menu(tray.rect()),
                 popup::Action::MonitorMenu => {
@@ -592,6 +623,7 @@ fn run(cli: Cli) -> Result<()> {
                 state.enabled,
                 monitor_output.as_deref(),
                 message.message == TRAY_CLICK_MESSAGE
+                    || message.message == mouse_wheel::TRAY_WHEEL_MESSAGE
                     || (message.message == WM_TIMER
                         && tooltip_timer != 0
                         && message.wParam == tooltip_timer),
@@ -605,6 +637,7 @@ fn run(cli: Cli) -> Result<()> {
             KillTimer(null_mut(), tooltip_timer);
         }
     }
+    drop(wheel);
     drop(hotkeys);
     MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
     TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);

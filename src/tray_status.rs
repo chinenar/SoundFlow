@@ -1,5 +1,28 @@
 //! Tray tooltip reflects Windows playback and actual microphone monitor state.
 use tray_icon::TrayIcon;
+use windows_sys::{
+    Win32::UI::Shell::{NIF_GUID, NIF_TIP, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW},
+    core::GUID,
+};
+fn set_native_tooltip(tray: &TrayIcon, text: &str) -> std::io::Result<()> {
+    // tray-icon 0.26.1 omits NIF_GUID in set_tooltip. Set the tooltip
+    // using the same identity as the icon and wheel hit test.
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: tray.window_handle(),
+        uFlags: NIF_TIP | NIF_GUID,
+        guidItem: GUID::from_u128(crate::mouse_wheel::TRAY_GUID),
+        ..unsafe { std::mem::zeroed() }
+    };
+    for (dst, ch) in data.szTip.iter_mut().take(127).zip(text.encode_utf16()) {
+        *dst = ch;
+    }
+    if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
 
 fn short(text: &str, units: usize) -> String {
     if text.encode_utf16().count() <= units {
@@ -65,14 +88,18 @@ impl Status {
         read_output: bool,
     ) {
         if read_output {
-            self.output = crate::system_output::default_name()
+            self.output = crate::system_output::default_status()
                 .unwrap_or_else(|_| "No playback device".into());
         }
         let text = format_status(enabled, monitor, &self.output);
-        if self.last != text {
-            match tray.set_tooltip(Some(&text)) {
+        if read_output || self.last != text {
+            // Also restore the current tooltip after Explorer recreates its
+            // tray; do not spam logs when only reapplying the same text.
+            match set_native_tooltip(tray, &text) {
                 Ok(()) => {
-                    crate::log(&format!("Tray status: {}", text.replace('\n', " | ")));
+                    if self.last != text {
+                        crate::log(&format!("Tray status: {}", text.replace('\n', " | ")));
+                    }
                     self.last = text;
                 }
                 Err(e) => crate::log(&format!("Tray tooltip: {e}")),

@@ -80,6 +80,48 @@ pub fn default_name() -> Result<String> {
     let en = enumerator()?;
     name(&unsafe { en.GetDefaultAudioEndpoint(eRender, eMultimedia)? })
 }
+/// Current default device and actual Windows master-volume percentage.
+pub fn default_status() -> Result<String> {
+    let _com = Com::new()?;
+    let en = enumerator()?;
+    let dev = unsafe { en.GetDefaultAudioEndpoint(eRender, eMultimedia)? };
+    let label = name(&dev)?;
+    let volume = unsafe {
+        dev.Activate::<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume>(
+            CLSCTX_ALL, None,
+        )
+    }
+    .and_then(|ep| unsafe { ep.GetMasterVolumeLevelScalar() })
+    .ok();
+    Ok(match volume {
+        Some(v) => format!(
+            "{}% - {}",
+            (v.clamp(0.0, 1.0) * 100.0).round() as u32,
+            label
+        ),
+        None => label,
+    })
+}
+/// Change the current Windows master volume, without touching mute or mic gain.
+pub fn adjust_default_volume(steps: i32) -> Result<u32> {
+    let _com = Com::new()?;
+    let en = enumerator()?;
+    let dev = unsafe { en.GetDefaultAudioEndpoint(eRender, eMultimedia)? };
+    let endpoint = unsafe {
+        dev.Activate::<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume>(
+            CLSCTX_ALL, None,
+        )?
+    };
+    let current = unsafe { endpoint.GetMasterVolumeLevelScalar()? };
+    let level = (current.clamp(0.0, 1.0) * 100.0).round() as u32;
+    let next = crate::mouse_wheel::next_volume(level, steps);
+    if next != level {
+        unsafe {
+            endpoint.SetMasterVolumeLevelScalar(next as f32 / 100.0, std::ptr::null())?;
+        }
+    }
+    Ok((unsafe { endpoint.GetMasterVolumeLevelScalar()? }.clamp(0.0, 1.0) * 100.0).round() as u32)
+}
 pub fn list() -> Result<Vec<Endpoint>> {
     let _com = Com::new()?;
     let en = enumerator()?;

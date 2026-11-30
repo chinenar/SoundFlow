@@ -38,6 +38,9 @@ pub struct Cli {
     /// Open preferences in the running instance
     #[arg(long)]
     pub settings: bool,
+    /// Gracefully stop an existing instance (for updates and uninstall)
+    #[arg(long)]
+    pub quit: bool,
     /// Read real Windows playback and audio-session volumes without changing them
     #[arg(long)]
     pub mixer_report: bool,

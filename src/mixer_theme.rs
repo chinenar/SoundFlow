@@ -1,7 +1,6 @@
 //! Shared Windows-aware palette for every native surface.
 use crate::preferences::ThemeMode;
 use std::sync::atomic::{AtomicU8, Ordering};
-use windows::UI::ViewManagement::{UIColorType, UISettings};
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 static MODE: AtomicU8 = AtomicU8::new(0);
 pub fn set_mode(mode: ThemeMode) {
@@ -85,16 +84,13 @@ impl Theme {
     }
     pub fn current() -> Self {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let color = UISettings::new()
-            .and_then(|s| s.GetColorValue(UIColorType::Accent))
+        // Do not use a cached WinRT UISettings activation factory here. The
+        // old build crashed in its ActivateInstance vtable call on Windows 11.
+        // Explorer stores the actual current accent as an ABGR COLORREF.
+        let accent = hkcu
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent")
             .ok()
-            .map(|c| c.R as u32 | ((c.G as u32) << 8) | ((c.B as u32) << 16));
-        let accent = color
-            .or_else(|| {
-                hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent")
-                    .ok()
-                    .and_then(|k| k.get_value::<u32, _>("AccentColorMenu").ok())
-            })
+            .and_then(|k| k.get_value::<u32, _>("AccentColorMenu").ok())
             .or_else(|| {
                 hkcu.open_subkey(r"Software\Microsoft\Windows\DWM")
                     .ok()

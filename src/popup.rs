@@ -26,11 +26,12 @@ const CLASS: &str = "SoundFlow.Popup";
 const SETTINGS_CLASS: &str = "SoundFlow.Settings";
 const W: i32 = 430;
 const H: i32 = 450;
-const SH: i32 = 340;
+const SH: i32 = 468;
 pub const SHOW_MESSAGE: u32 = WM_APP + 20;
 pub const OUTPUT_MESSAGE: u32 = WM_APP + 21;
 pub const MONITOR_MENU_MESSAGE: u32 = WM_APP + 22;
 pub const SETTINGS_MESSAGE: u32 = WM_APP + 23;
+pub const QUIT_MESSAGE: u32 = WM_APP + 25;
 
 pub enum Action {
     Toggle,
@@ -44,6 +45,7 @@ pub enum Action {
     MonitorMenu,
     Settings,
     ApplyPreferences(Preferences),
+    TrayWheel(i32),
 }
 #[derive(Default)]
 struct Monitor {
@@ -236,6 +238,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 push(Action::SystemOutput);
                 0
             }
+            crate::mouse_wheel::TRAY_WHEEL_MESSAGE => {
+                push(Action::TrayWheel(w as isize as i32));
+                0
+            }
+            QUIT_MESSAGE => {
+                PostQuitMessage(0);
+                0
+            }
             SETTINGS_MESSAGE => {
                 push(Action::Settings);
                 0
@@ -412,7 +422,18 @@ unsafe fn paint_settings(hwnd: HWND) {
                     let x = 20 + i as i32 * 132;
                     let selected = s.draft.theme == mode;
                     let boxr = r(x, 230, x + 126, 266);
-                    round(h, boxr, if selected { t.selected } else { t.surface }, 8);
+                    round(
+                        h,
+                        boxr,
+                        if selected {
+                            t.selected
+                        } else if s.focus == 3 {
+                            t.hover
+                        } else {
+                            t.surface
+                        },
+                        8,
+                    );
                     if selected {
                         round(h, r(x + 1, 263, x + 125, 266), t.accent, 3);
                     }
@@ -426,6 +447,58 @@ unsafe fn paint_settings(hwnd: HWND) {
                         DT_CENTER,
                     );
                 }
+                text(
+                    h,
+                    "MOUSE",
+                    r(20, 276, W - 20, 298),
+                    t.muted,
+                    12,
+                    600,
+                    DT_LEFT,
+                );
+                for (i, (title, on)) in [
+                    ("Scroll over tray icon", s.draft.wheel_tray),
+                    ("Scroll over mixer sliders", s.draft.wheel_mixer),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 302 + i as i32 * 43;
+                    let bg = if s.focus == 4 + i {
+                        t.selected
+                    } else {
+                        t.surface
+                    };
+                    round(h, r(20, y, W - 20, y + 38), bg, 8);
+                    text(h, title, r(32, y, W - 120, y + 38), t.fg, 14, 400, DT_LEFT);
+                    text(
+                        h,
+                        if on { "On" } else { "Off" },
+                        r(W - 112, y, W - 78, y + 38),
+                        t.muted,
+                        12,
+                        500,
+                        DT_CENTER,
+                    );
+                    let track = r(W - 70, y + 9, W - 30, y + 29);
+                    round(h, track, if on { t.accent } else { t.track }, 20);
+                    let x = if on { track.right - 18 } else { track.left + 2 };
+                    round(
+                        h,
+                        r(x, y + 11, x + 16, y + 27),
+                        if on { t.on_accent } else { t.bg },
+                        16,
+                    );
+                }
+                text(
+                    h,
+                    "2% per notch. Shift + scroll to browse the mixer.",
+                    r(20, 387, W - 20, 407),
+                    t.muted,
+                    12,
+                    400,
+                    DT_LEFT,
+                );
                 let message = if s.capture.is_some() {
                     "Press a key combination. Esc cancels."
                 } else if s.status.is_empty() {
@@ -436,16 +509,22 @@ unsafe fn paint_settings(hwnd: HWND) {
                 text(
                     h,
                     message,
-                    r(20, 272, W - 20, 296),
+                    r(20, 408, W - 20, 429),
                     if s.error { t.red } else { t.muted },
                     12,
                     400,
                     DT_LEFT,
                 );
-                button(h, r(20, 302, 153, 331), "Reset defaults", t.surface, t.fg);
                 button(
                     h,
-                    r(W - 153, 302, W - 20, 331),
+                    r(20, 433, 153, 460),
+                    "Reset defaults",
+                    if s.focus == 6 { t.selected } else { t.surface },
+                    t.fg,
+                );
+                button(
+                    h,
+                    r(W - 153, 433, W - 20, 460),
                     "Apply",
                     t.accent,
                     t.on_accent,
@@ -492,6 +571,20 @@ fn hide_settings(hwnd: HWND) {
         ShowWindow(hwnd, SW_HIDE);
     }
 }
+fn toggle_mouse(tray: bool) {
+    SET.with(|s| {
+        let mut s = s.borrow_mut();
+        s.capture = None;
+        s.focus = if tray { 4 } else { 5 };
+        if tray {
+            s.draft.wheel_tray = !s.draft.wheel_tray;
+        } else {
+            s.draft.wheel_mixer = !s.draft.wheel_mixer;
+        }
+        s.status.clear();
+        s.error = false;
+    });
+}
 fn apply_draft() {
     SET.with(|s| push(Action::ApplyPreferences(s.borrow().draft.clone())));
 }
@@ -532,6 +625,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                     SET.with(|s| {
                         let mut s = s.borrow_mut();
                         s.capture = None;
+                        s.focus = 3;
                         s.draft.theme = match (x - 20) / 132 {
                             0 => ThemeMode::System,
                             1 => ThemeMode::Dark,
@@ -540,15 +634,20 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                         s.status.clear();
                         s.error = false;
                     });
-                } else if contains(r(20, 302, 153, 331), x, y) {
+                } else if contains(r(20, 302, W - 20, 340), x, y)
+                    || contains(r(20, 345, W - 20, 383), x, y)
+                {
+                    toggle_mouse(y < 343);
+                } else if contains(r(20, 433, 153, 460), x, y) {
                     SET.with(|s| {
                         let mut s = s.borrow_mut();
+                        s.focus = 6;
                         s.draft = Preferences::default();
                         s.capture = None;
                         s.status = "Defaults selected. Click Apply.".into();
                         s.error = false;
                     });
-                } else if contains(r(W - 153, 302, W - 20, 331), x, y) {
+                } else if contains(r(W - 153, 433, W - 20, 460), x, y) {
                     SET.with(|s| s.borrow_mut().capture = None);
                     apply_draft();
                 }
@@ -575,17 +674,36 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 if w as u16 == VK_TAB {
                     SET.with(|s| {
                         let mut s = s.borrow_mut();
-                        s.focus = s.focus % 2 + 1;
+                        s.focus = s.focus % 7 + 1;
                     });
                     InvalidateRect(hwnd, null(), 0);
-                } else if w as u16 == VK_RETURN {
+                } else if [VK_RETURN, VK_SPACE, VK_LEFT, VK_RIGHT].contains(&(w as u16)) {
                     let f = SET.with(|s| s.borrow().focus);
-                    if f == 1 || f == 2 {
-                        SET.with(|s| s.borrow_mut().capture = Some(f == 1));
-                        InvalidateRect(hwnd, null(), 0);
-                    } else {
-                        apply_draft();
+                    let activate = [VK_RETURN, VK_SPACE].contains(&(w as u16));
+                    match f {
+                        1 | 2 if activate => SET.with(|s| s.borrow_mut().capture = Some(f == 1)),
+                        3 => SET.with(|s| {
+                            let mut s = s.borrow_mut();
+                            s.draft.theme = match (s.draft.theme, w as u16 == VK_LEFT) {
+                                (ThemeMode::System, true) => ThemeMode::Light,
+                                (ThemeMode::Dark, true) => ThemeMode::System,
+                                (ThemeMode::Light, true) => ThemeMode::Dark,
+                                (ThemeMode::System, false) => ThemeMode::Dark,
+                                (ThemeMode::Dark, false) => ThemeMode::Light,
+                                (ThemeMode::Light, false) => ThemeMode::System,
+                            };
+                        }),
+                        4 | 5 if activate => toggle_mouse(f == 4),
+                        6 if activate => SET.with(|s| {
+                            let mut s = s.borrow_mut();
+                            s.draft = Preferences::default();
+                            s.status = "Defaults selected. Click Apply.".into();
+                            s.error = false;
+                        }),
+                        0 | 7 if activate => apply_draft(),
+                        _ => {}
                     }
+                    InvalidateRect(hwnd, null(), 0);
                 }
                 0
             }
@@ -599,6 +717,9 @@ pub struct Popup {
     hwnd: HWND,
 }
 impl Popup {
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
     pub fn new() -> Result<Self> {
         Ok(Self {
             hwnd: window(CLASS, "SoundFlow", W, H, Some(window_proc))?,
@@ -815,6 +936,15 @@ pub fn show_existing(output_menu: bool, monitor_menu: bool, settings: bool) {
                 0,
                 0,
             );
+        }
+    }
+}
+
+pub fn request_quit() {
+    unsafe {
+        let hwnd = FindWindowW(wide(CLASS).as_ptr(), null());
+        if !hwnd.is_null() {
+            PostMessageW(hwnd, QUIT_MESSAGE, 0, 0);
         }
     }
 }

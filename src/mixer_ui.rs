@@ -129,6 +129,8 @@ struct Model {
     icons: HashMap<String, HICON>,
     theme: Theme,
     peaks: HashMap<String, f32>,
+    wheel_target: Option<String>,
+    wheel: crate::mouse_wheel::Wheel,
     _com: system_output::Com,
 }
 impl Model {
@@ -158,6 +160,8 @@ impl Model {
             icons: HashMap::new(),
             theme: Theme::current(),
             peaks: HashMap::new(),
+            wheel_target: None,
+            wheel: crate::mouse_wheel::Wheel::default(),
             _com: com,
         };
         m.refresh_icons();
@@ -521,6 +525,58 @@ impl Model {
                 self.drag = Some((v, origin));
             }
         }
+    }
+    fn wheel_scroll(&mut self, pane: Pane, px: i32, py: i32, delta: i32, force_scroll: bool) {
+        if self.drag.is_some() {
+            return;
+        }
+        if pane == Pane::Main && self.selector {
+            self.wheel_target = None;
+            self.wheel.reset();
+            self.dropdown_wheel(delta);
+            return;
+        }
+        if crate::mouse_wheel::mixer_enabled()
+            && !force_scroll
+            && px >= SLIDER_START - 6
+            && px < W - 5
+            && py >= TITLE
+            && py < TITLE + self.view(pane)
+        {
+            let yy = py - TITLE + self.scroll(pane);
+            if let Some(Kind::Slider(mut v, _)) = self
+                .rows(pane)
+                .into_iter()
+                .find(|r| yy >= r.y && yy < r.y + r.h)
+                .map(|r| r.kind)
+            {
+                if self.wheel_target.as_deref() != Some(&v.key) {
+                    self.wheel_target = Some(v.key.clone());
+                    self.wheel.reset();
+                }
+                let steps = self.wheel.take(delta);
+                if steps != 0 {
+                    let result = v.refresh().and_then(|_| {
+                        let next = crate::mouse_wheel::next_volume(v.level, steps);
+                        if next != v.level || next != v.max_level {
+                            v.set(next)?;
+                        }
+                        v.refresh()
+                    });
+                    match result {
+                        Ok(()) => {
+                            self.status.clear();
+                            self.patch(&v);
+                        }
+                        Err(e) => self.status = format!("Volume unavailable: {e}"),
+                    }
+                }
+                return;
+            }
+        }
+        self.wheel_target = None;
+        self.wheel.reset();
+        self.set_scroll(pane, self.scroll(pane) - delta * 72 / 120);
     }
     fn mute(&mut self, mut v: Volume) {
         if let Err(e) = v.mute(!v.muted).and_then(|_| v.refresh()) {
@@ -1485,15 +1541,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let (x, y) = coords(l);
                 let mut p = POINT { x, y };
                 ScreenToClient(hwnd, &mut p);
+                let shift = (w & 0x0004) != 0;
                 model(|m| {
-                    if m.drag.is_none() {
-                        if let Some((pane, _, _)) = m.hit(p.x, p.y) {
-                            if pane == Pane::Main && m.selector {
-                                m.dropdown_wheel(delta);
-                            } else {
-                                m.set_scroll(pane, m.scroll(pane) - delta / 120 * 72);
-                            }
-                        }
+                    if let Some((pane, px, py)) = m.hit(p.x, p.y) {
+                        m.wheel_scroll(pane, px, py, delta, shift);
                     }
                 });
                 InvalidateRect(hwnd, null(), 0);
