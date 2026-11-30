@@ -1,5 +1,5 @@
 ; SoundFlow per-user Windows installer.
-#define AppVersion "0.1.1"
+#define AppVersion "0.1.2"
 [Setup]
 AppId={{27E7BD6A-FFB6-4E28-8724-BA4D20D5D789}
 AppName=SoundFlow

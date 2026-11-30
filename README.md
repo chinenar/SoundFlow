@@ -4,7 +4,7 @@ A lightweight native Windows audio mixer, playback-device switcher and real-time
 
 ## Install on Windows
 
-1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.1.1-windows-x64.exe** (or the newer version's Setup EXE).
+1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.1.2-windows-x64.exe** (or the newer version's Setup EXE).
 2. Run the installer. Accept the MIT license, choose an installation folder, and select whether to start SoundFlow at login or create a desktop shortcut.
 3. Click **Install**, then **Finish** with Launch SoundFlow selected. Its icon appears in the notification area (System Tray). No administrator rights are required.
 4. Search **SoundFlow**, **SoundFlow Mixer**, or **SoundFlow Settings** in Start or PowerToys Command Palette's application search. If the icon is in the hidden-icons area, drag it onto the taskbar or enable it under Windows taskbar settings.
@@ -14,6 +14,8 @@ The preview installer is not code-signed. Verify the SHA-256 checksum from the r
 ### Update or uninstall
 
 Run the newer Setup EXE to upgrade an existing installation. If prompted to close an older running version, right-clicking the icon opens the mixer; **left-click the icon and choose Quit** instead. The newer app also supports the graceful shutdown command below. Settings are kept across updates. To uninstall, use Windows Settings > Apps > Installed apps > SoundFlow > Uninstall. User preferences are retained so that reinstalling restores the layout and audio choices.
+
+If Command Palette does not list the installed shortcuts immediately, quit and reopen Command Palette to rebuild its app index. The Start Menu shortcuts remain available independently.
 
 ## Use SoundFlow
 
@@ -69,7 +71,7 @@ Register startup again if moving a portable executable.
 
 ## Storage and privacy
 
-Settings are stored locally under %APPDATA%\SoundFlow. Optional diagnostic logs (--log) are stored under %LOCALAPPDATA%\SoundFlow\monitor.log and capped at 1 MiB. SoundFlow has no telemetry or network service in the standard build. Audio is processed locally and is not recorded to files by the app. The optional tray wheel feature uses a local Windows mouse hook, restricted to wheel events over SoundFlow's own notification-area icon; it does not record mouse movement or keyboard input and the hook is removed when the option is disabled.
+Settings are stored locally under %APPDATA%\SoundFlow. Optional diagnostic logs (--log) are stored under %LOCALAPPDATA%\SoundFlow\monitor.log and capped at 1 MiB. SoundFlow has no telemetry or network service in the standard build. Audio is processed locally and is not recorded to files by the app. The optional tray wheel feature uses Windows Raw Input while hovering over SoundFlow's own notification-area icon and a legacy wheel fallback for translated input. It does not register keyboard input or record mouse movement. Both input mechanisms are stopped when the option is disabled.
 
 ## Notes
 
