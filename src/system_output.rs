@@ -5,8 +5,8 @@ use windows::{
     Win32::{
         Devices::Properties::DEVPKEY_Device_FriendlyName,
         Media::Audio::{
-            DEVICE_STATE_ACTIVE, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-            eConsole, eMultimedia, eRender,
+            DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, IMMEndpoint,
+            MMDeviceEnumerator, eCapture, eConsole, eMultimedia, eRender,
         },
         System::{
             Com::{
@@ -75,6 +75,33 @@ fn default_id(enumerator: &IMMDeviceEnumerator, role: ERole) -> Result<String> {
     endpoint_id(&unsafe { enumerator.GetDefaultAudioEndpoint(eRender, role)? })
 }
 /// Read only the actual default render endpoint, not every audio session.
+pub fn default_render_id(multimedia: bool) -> Result<String> {
+    let _com = Com::new()?;
+    let en = enumerator()?;
+    default_id(&en, if multimedia { eMultimedia } else { eConsole })
+}
+pub fn default_capture_id() -> Result<String> {
+    let _com = Com::new()?;
+    let en = enumerator()?;
+    endpoint_id(&unsafe { en.GetDefaultAudioEndpoint(eCapture, eConsole)? })
+}
+pub fn active_name(id: &str, output: bool) -> Result<String> {
+    let _com = Com::new()?;
+    let en = enumerator()?;
+    let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+    let dev = unsafe { en.GetDevice(PCWSTR(wide.as_ptr()))? };
+    // windows 0.54 projects the HRESULT of IMMDevice::GetState as DEVICE_STATE.
+    let mut state = 0u32;
+    HRESULT(unsafe { dev.GetState(&mut state) }.0 as i32).ok()?;
+    if state != DEVICE_STATE_ACTIVE.0 {
+        bail!("Endpoint unavailable");
+    }
+    let ep = dev.cast::<IMMEndpoint>()?;
+    if unsafe { ep.GetDataFlow()? } != if output { eRender } else { eCapture } {
+        bail!("Endpoint has wrong direction");
+    }
+    name(&dev)
+}
 pub fn default_name() -> Result<String> {
     let _com = Com::new()?;
     let en = enumerator()?;
@@ -123,10 +150,27 @@ pub fn adjust_default_volume(steps: i32) -> Result<u32> {
     Ok((unsafe { endpoint.GetMasterVolumeLevelScalar()? }.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
 pub fn list() -> Result<Vec<Endpoint>> {
+    list_flow(eRender)
+}
+pub fn list_inputs() -> Result<Vec<Endpoint>> {
+    list_flow(eCapture)
+}
+fn list_flow(flow: EDataFlow) -> Result<Vec<Endpoint>> {
     let _com = Com::new()?;
     let en = enumerator()?;
-    let current = default_id(&en, eMultimedia).ok();
-    let collection = unsafe { en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
+    let current = unsafe {
+        en.GetDefaultAudioEndpoint(
+            flow,
+            if flow == eRender {
+                eMultimedia
+            } else {
+                eConsole
+            },
+        )
+    }
+    .ok()
+    .and_then(|d| endpoint_id(&d).ok());
+    let collection = unsafe { en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)? };
     let mut result = Vec::new();
     for i in 0..unsafe { collection.GetCount()? } {
         let device = unsafe { collection.Item(i)? };

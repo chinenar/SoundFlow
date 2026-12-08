@@ -4,7 +4,7 @@ A lightweight native Windows audio mixer, playback-device switcher and real-time
 
 ## Install on Windows
 
-1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.1.2-windows-x64.exe** (or the newer version's Setup EXE).
+1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.1.6-windows-x64.exe** (or the newer version's Setup EXE).
 2. Run the installer. Accept the MIT license, choose an installation folder, and select whether to start SoundFlow at login or create a desktop shortcut.
 3. Click **Install**, then **Finish** with Launch SoundFlow selected. Its icon appears in the notification area (System Tray). No administrator rights are required.
 4. Search **SoundFlow**, **SoundFlow Mixer**, or **SoundFlow Settings** in Start or PowerToys Command Palette's application search. If the icon is in the hidden-icons area, drag it onto the taskbar or enable it under Windows taskbar settings.
@@ -19,9 +19,15 @@ If Command Palette does not list the installed shortcuts immediately, quit and r
 
 ## Use SoundFlow
 
+**Monitor latency:** Settings > Monitor latency > Ultra Low / Balanced (default) / Stable, then Apply. The standard build sends native-rate timestamped capture samples straight to a bounded render queue, bypassing the processing worker and fixed 10 ms processing blocks. The renderer interpolates on the device clock and adapts its scheduling lead when timing becomes unstable. Profiles start with 2/5/12 ms of extra guard respectively, not 2/5/12 ms total latency. A profile change reconnects an active monitor. The Monitor status shows the estimated engine scheduling delay, not measured microphone-to-ear delay; driver, hardware, and Bluetooth transport can add latency. Zero requested delay remains the fastest allowed by the selected profile and device. The optional noise-cancellation build keeps its fixed-size block/filter path. The diagnostic --latency-probe compares the legacy block path and new profiles on the configured endpoints with muted output. Stop active monitoring before using this diagnostic.
+
+**Type exact values:** click the number beside a mixer slider to type 0–100%, or click the Monitor volume (0–200%) or delay (0–200 ms) value. Enter applies, Esc or clicking away cancels. The physical top-row number keys and numpad work while Thai or another keyboard layout is active, without changing the system language. Thai digits can also be pasted. The mixer supports F2 on a focused slider; values are clamped to their allowed range.
+
+**App playback routing:** in the mixer, click the switch icon on an application row (or right-click the row) and choose its output device, or Default (follow system). This saves the application's Windows console and multimedia playback preference without changing the system default or any input device. The rule is stored by Windows; if an app does not move its live stream immediately, restart playback or reopen that app. Explicit/exclusive app routes may not obey this preference. Communications-role preferences are unchanged. The two tray views link to each other through Volume Mixer and Menu.
+
 - **Left-click the tray icon:** switch Windows playback devices; open Playback devices, Recording devices, Monitor, Settings, or Quit.
 - **Right-click the tray icon:** adjust actual Windows master and application-session volume, mute by clicking an icon, and view live signal meters. Open the side panel to adjust other devices without switching the default.
-- **Monitor:** listen to your microphone with independent input/output selection, gain (0–200%), delay (0–200 ms), and an input-level meter.
+- **Monitor:** listen to your microphone with independent input/output selection. The default playback option, **Follow SoundFlow Output**, follows the multimedia endpoint shown in SoundFlow. Choose **Windows default** for the Windows console-role endpoint or select a specific playback endpoint by ID. Switching outputs reconnects the live monitor automatically. Adjust gain (0–200%) and delay (0–200 ms), and view the input-level meter.
 - **Settings:** customize shortcuts, choose System/Dark/Light appearance, and configure mouse-wheel volume controls. Windows accent colors are used throughout.
 - **Mouse wheel:** scroll over the SoundFlow tray icon to adjust the default playback device (enabled by default). Optionally enable **Scroll over mixer sliders** to adjust per-device or per-app volume. Both change the real Windows volume by 2 percentage points per notch. Shift + scroll browses the mixer. Mute state is preserved.
 - **Tray tooltip:** shows the default Windows playback device, its current volume, and monitor status. When monitoring connects, the actual monitor playback device is shown separately.
@@ -78,7 +84,7 @@ Settings are stored locally under %APPDATA%\SoundFlow. Optional diagnostic logs 
 - Microphone monitoring uses shared-mode WASAPI; monitor gain is independent of system and application volume.
 - The mixer reads and writes Windows Core Audio endpoint and session volumes. Multiple sessions belonging to one application may show a range when their levels differ.
 - Changing the default endpoint uses an undocumented Windows audio policy interface. Windows updates can affect compatibility; apps with explicit routes may not follow the default.
-- The monitor selector currently uses unique friendly names. Ambiguous or disconnected named devices are not silently replaced.
+- Fixed monitor outputs use stable Windows endpoint IDs, including when friendly names are duplicated. Older saved names resolve only when unambiguous. Microphone selection still uses unique friendly names.
 - The optional upstream noise-cancellation feature is not included in the standard build or release and has not been independently validated.
 - This is a preview, not an independently audited production release.
 

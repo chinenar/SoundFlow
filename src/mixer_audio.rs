@@ -1,4 +1,4 @@
-//! Windows Core Audio mixer. No software gain or audio routing is used here.
+//! Windows Core Audio mixer. All volume controls use the actual Windows endpoints and sessions.
 use crate::system_output;
 use anyhow::Result;
 use std::{path::Path, ptr::null};
@@ -39,6 +39,7 @@ pub struct Volume {
     pub icon_path: String,
     pub aumid: String,
     pub pid: u32,
+    pub pids: Vec<u32>,
     pub system: bool,
 }
 impl Control {
@@ -169,7 +170,7 @@ fn take_string(p: PWSTR) -> String {
         text
     }
 }
-fn process_path(pid: u32) -> Option<String> {
+pub(crate) fn process_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -200,6 +201,7 @@ fn volume(key: String, name: String, control: Control, exe: Option<String>) -> R
         icon_path: String::new(),
         aumid: String::new(),
         pid: 0,
+        pids: Vec::new(),
         system: false,
     })
 }
@@ -285,12 +287,20 @@ pub fn snapshot() -> Result<Vec<Device>> {
                 let key = if system {
                     format!("{}:system", e.id)
                 } else if let Some(path) = &exe {
-                    format!("{}:exe:{}", e.id, path.to_lowercase())
+                    format!(
+                        "{}:exe:{}:appid:{}",
+                        e.id,
+                        path.to_lowercase(),
+                        aumid.to_lowercase()
+                    )
                 } else {
                     format!("{}:session:{instance}", e.id)
                 };
                 if let Some(group) = sessions.iter_mut().find(|v: &&mut Volume| v.key == key) {
                     group.controls.push(Control::Session(simple));
+                    if pid != 0 && !group.pids.contains(&pid) {
+                        group.pids.push(pid);
+                    }
                     if let Some(meter) = meter {
                         group.meters.push(meter);
                     }
@@ -308,6 +318,9 @@ pub fn snapshot() -> Result<Vec<Device>> {
                     v.icon_path = icon_path;
                     v.aumid = aumid;
                     v.pid = pid;
+                    if pid != 0 {
+                        v.pids.push(pid);
+                    }
                     v.system = system;
                     sessions.push(v);
                 }

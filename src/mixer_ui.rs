@@ -1,11 +1,12 @@
 //! Compact native mixer: default endpoint + selector, optional other-device pane.
 use crate::{
+    app_route::{self, AppTarget},
     mixer_audio::{self, Device, Volume},
     mixer_icons,
     mixer_theme::Theme,
     output_menu, system_output,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
@@ -40,7 +41,8 @@ const ICON_X: i32 = 18;
 const ICON_SIZE: i32 = 24;
 const ICON_HIT_END: i32 = 56;
 const SLIDER_START: i32 = 62;
-const SLIDER_END: i32 = 326;
+const SLIDER_END: i32 = 292;
+const ROUTE_X: i32 = 352;
 const SLIDER_SPAN: i32 = SLIDER_END - SLIDER_START;
 const TIP_CLASS: &str = "SoundFlow.MixerTip";
 const MOUSE_LEAVE: u32 = 0x02a3;
@@ -282,6 +284,24 @@ impl Model {
                 },
             ));
         }
+        if self.navigation(x, y) {
+            return Some(("Open playback device menu".into(), POINT { x, y: y - 20 }));
+        }
+        if let Some((v, rect)) = self.number_at(x, y) {
+            return Some((
+                format!("{}: click to type volume", v.name),
+                POINT {
+                    x: (rect.left + rect.right) / 2,
+                    y: rect.top,
+                },
+            ));
+        }
+        if let Some(app) = self.route_at(x, y, true) {
+            return Some((
+                format!("Move {} to output device", app.name),
+                POINT { x, y: y - 20 },
+            ));
+        }
         let (pane, px, py) = self.hit(x, y)?;
         if pane == Pane::Main && self.selector {
             return None;
@@ -461,6 +481,70 @@ impl Model {
         }
         None
     }
+    fn nav_right(&self) -> i32 {
+        if self.side_left { W } else { W - HANDLE }
+    }
+    fn navigation(&self, x: i32, y: i32) -> bool {
+        self.hit(x, y).is_some_and(|(pane, px, py)| {
+            let right = self.nav_right();
+            pane == Pane::Main && py < TITLE && px >= right - 104 && px < right - 39
+        })
+    }
+    fn number_rect(&self, pane: Pane, row: &Row, master: bool) -> RECT {
+        let p = self.panel(pane);
+        let y = p.top + TITLE + row.y - self.scroll(pane) + row.h / 2;
+        r(
+            p.left + SLIDER_END + 8,
+            y - 13,
+            p.left + if master { W - 10 } else { ROUTE_X - 5 },
+            y + 13,
+        )
+    }
+    fn number_at(&self, x: i32, y: i32) -> Option<(Volume, RECT)> {
+        let (pane, _, py) = self.hit(x, y)?;
+        if (pane == Pane::Main && self.selector) || py < TITLE || py >= TITLE + self.view(pane) {
+            return None;
+        }
+        let yy = py - TITLE + self.scroll(pane);
+        let row = self
+            .rows(pane)
+            .into_iter()
+            .find(|r| yy >= r.y && yy < r.y + r.h)?;
+        if let Kind::Slider(v, master) = &row.kind {
+            let rect = self.number_rect(pane, &row, *master);
+            let p = self.panel(pane);
+            // Do not place a child edit over clipped or partially visible rows.
+            if rect.top >= p.top + TITLE
+                && rect.bottom <= p.top + TITLE + self.view(pane)
+                && x >= rect.left
+                && x < rect.right
+                && y >= rect.top
+                && y < rect.bottom
+            {
+                return Some((v.clone(), rect));
+            }
+        }
+        None
+    }
+    fn route_at(&self, x: i32, y: i32, button_only: bool) -> Option<AppTarget> {
+        let (pane, px, py) = self.hit(x, y)?;
+        if (pane == Pane::Main && self.selector) || py < TITLE || py >= TITLE + self.view(pane) {
+            return None;
+        }
+        if button_only && !(ROUTE_X..W - 7).contains(&px) {
+            return None;
+        }
+        let yy = py - TITLE + self.scroll(pane);
+        match self
+            .rows(pane)
+            .into_iter()
+            .find(|r| yy >= r.y && yy < r.y + r.h)?
+            .kind
+        {
+            Kind::Slider(v, false) => AppTarget::from_volume(&v),
+            _ => None,
+        }
+    }
     fn refresh(&mut self) {
         self.theme = Theme::current();
         if self.drag.is_some() {
@@ -539,7 +623,7 @@ impl Model {
         if crate::mouse_wheel::mixer_enabled()
             && !force_scroll
             && px >= SLIDER_START - 6
-            && px < W - 5
+            && px < ROUTE_X
             && py >= TITLE
             && py < TITLE + self.view(pane)
         {
@@ -617,6 +701,9 @@ fn slider_value(x: i32) -> u32 {
     (((x - SLIDER_START).clamp(0, SLIDER_SPAN) as f32 / SLIDER_SPAN as f32) * 100.0).round() as u32
 }
 thread_local! {
+    static ROUTE_MENU:Cell<bool>=const{Cell::new(false)};
+    static NAV_PRESS:Cell<bool>=const{Cell::new(false)};
+    static ROUTE_PRESS:RefCell<Option<AppTarget>>=const{RefCell::new(None)};
     static WINDOW:Cell<HWND>=const{Cell::new(null_mut())};
     static MODEL:RefCell<Option<Model>>=const{RefCell::new(None)};
     static TIP:Cell<HWND>=const{Cell::new(null_mut())};
@@ -733,9 +820,22 @@ unsafe fn paint_panel(hdc: HDC, m: &Model, pane: Pane) {
             label(
                 hdc,
                 name,
-                r(left, 0, right - 40, TITLE),
+                r(left, 0, right - 108, TITLE),
                 m.theme.fg,
                 DT_LEFT,
+            );
+            rounded(
+                hdc,
+                r(right - 104, 6, right - 42, TITLE - 6),
+                m.theme.surface,
+                8,
+            );
+            label(
+                hdc,
+                "Menu",
+                r(right - 104, 0, right - 42, TITLE),
+                m.theme.fg,
+                DT_CENTER,
             );
             draw_chevron(
                 hdc,
@@ -899,13 +999,19 @@ unsafe fn paint_panel(hdc: HDC, m: &Model, pane: Pane) {
                         },
                         8,
                     );
-                    label(
-                        hdc,
-                        &v.level_text(),
-                        r(330, y, W - 12, y + row.h),
-                        m.theme.fg,
-                        DT_RIGHT,
+                    let number = r(
+                        SLIDER_END + 8,
+                        cy - 13,
+                        if *master { W - 10 } else { ROUTE_X - 5 },
+                        cy + 13,
                     );
+                    rounded(hdc, number, m.theme.surface, 6);
+                    label(hdc, &v.level_text(), number, m.theme.fg, DT_CENTER);
+                    if !*master && AppTarget::from_volume(v).is_some() {
+                        let button = r(ROUTE_X, cy - 13, W - 8, cy + 13);
+                        rounded(hdc, button, m.theme.surface, 7);
+                        crate::panel_ui::icon(hdc, 0xe8ab, button, m.theme.fg, 15);
+                    }
                 }
                 Kind::Empty => label(
                     hdc,
@@ -1464,6 +1570,9 @@ unsafe fn resize_to_content(hwnd: HWND, _force: bool) {
     }
 }
 fn hide(hwnd: HWND) {
+    crate::number_edit::finish(hwnd, false, false);
+    NAV_PRESS.with(|p| p.set(false));
+    ROUTE_PRESS.with(|p| p.borrow_mut().take());
     clear_hover();
     LAST_LAYOUT.with(|v| *v.borrow_mut() = None);
     unsafe {
@@ -1483,9 +1592,96 @@ pub fn close() {
         hide(h);
     }
 }
+fn edit_number(hwnd: HWND, v: Volume, rect: RECT) {
+    let key = v.key.clone();
+    let theme = model(|m| {
+        m.focused = Some(key.clone());
+        m.theme
+    })
+    .unwrap_or_else(Theme::current);
+    crate::number_edit::open(hwnd, rect, v.level, 100, theme, move |value| {
+        model(|m| {
+            // Re-read the device/session list at commit, then resolve the
+            // original stable row identity rather than a stale row index.
+            m.refresh();
+            let current = m
+                .devices
+                .iter()
+                .flat_map(|d| d.master.iter().chain(d.sessions.iter()))
+                .find(|t| t.key == key)
+                .cloned();
+            if let Some(mut target) = current {
+                match target.set(value).and_then(|_| target.refresh()) {
+                    Ok(()) => {
+                        m.patch(&target);
+                        m.status.clear();
+                    }
+                    Err(e) => m.status = format!("Volume unavailable: {e}"),
+                }
+            } else {
+                m.status = "Audio device or session no longer available".into();
+            }
+        });
+        unsafe {
+            resize_to_content(hwnd, true);
+            InvalidateRect(hwnd, null(), 0);
+        }
+    });
+}
+fn open_route(hwnd: HWND, target: AppTarget, mut point: POINT) {
+    crate::number_edit::finish(hwnd, false, false);
+    clear_hover();
+    ROUTE_MENU.with(|b| b.set(true));
+    let result = (|| -> Result<Option<String>> {
+        let menu = app_route::menu(&target)?;
+        unsafe {
+            ClientToScreen(hwnd, &mut point);
+        }
+        // Native owner-drawn menu; borrow no model while Windows dispatches
+        // the nested message loop. Session identity is revalidated on apply.
+        let choice = output_menu::choose_option(hwnd, &menu.labels, menu.selected, point)?;
+        let Some(i) = choice else { return Ok(None) };
+        let id = menu.choices.get(i).context("Invalid playback choice")?;
+        app_route::set(&target, id.as_deref())?;
+        Ok(Some(format!("{}: output saved", target.name)))
+    })();
+    ROUTE_MENU.with(|b| b.set(false));
+    match result {
+        Ok(Some(msg)) => {
+            crate::log(&msg);
+            model(|m| {
+                m.status = msg;
+                m.refresh();
+            });
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let text = format!("Route unavailable: {e:#}");
+            crate::log(&text);
+            model(|m| m.status = text);
+        }
+    }
+    unsafe {
+        if IsWindowVisible(hwnd) != 0 {
+            resize_to_content(hwnd, true);
+            InvalidateRect(hwnd, null(), 0);
+            if GetForegroundWindow() != hwnd {
+                hide(hwnd);
+            }
+        }
+    }
+}
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            crate::number_edit::BLUR_MESSAGE => {
+                crate::number_edit::blur(hwnd, w as HWND);
+                0
+            }
+            WM_CTLCOLOREDIT => crate::number_edit::color(w as HDC, l as HWND)
+                .unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l)),
+            WM_MEASUREITEM if output_menu::measure(l) => 1,
+            WM_DRAWITEM if output_menu::draw(l) => 1,
             WM_ERASEBKGND => 1,
             WM_PAINT => {
                 if model(|m| paint(hwnd, m)).is_none() {
@@ -1496,7 +1692,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 0
             }
             WM_ACTIVATE if (w & 0xffff) == WA_INACTIVE as usize => {
-                hide(hwnd);
+                if !ROUTE_MENU.with(Cell::get) {
+                    hide(hwnd);
+                }
                 0
             }
             WM_CLOSE => {
@@ -1510,6 +1708,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 0
             }
             WM_TIMER if w == TIMER => {
+                if ROUTE_MENU.with(Cell::get) || crate::number_edit::active(hwnd) {
+                    return 0;
+                }
                 model(|m| m.refresh());
                 resize_to_content(hwnd, true);
                 if let Some((x, y)) = HOVER_POINT.with(Cell::get) {
@@ -1536,6 +1737,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 0
             }
             WM_MOUSEWHEEL => {
+                crate::number_edit::finish(hwnd, false, true);
                 clear_hover();
                 let delta = ((w >> 16) as u16 as i16) as i32;
                 let (x, y) = coords(l);
@@ -1553,6 +1755,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_LBUTTONDOWN => {
                 clear_hover();
                 let (x, y) = coords(l);
+                NAV_PRESS.with(|p| p.set(false));
+                ROUTE_PRESS.with(|p| p.borrow_mut().take());
+                crate::number_edit::finish(hwnd, false, true);
+                if let Some((v, rect)) = model(|m| m.number_at(x, y)).flatten() {
+                    edit_number(hwnd, v, rect);
+                    return 0;
+                }
+                if model(|m| m.navigation(x, y)).unwrap_or(false) {
+                    NAV_PRESS.with(|p| p.set(true));
+                    return 0;
+                }
+                if let Some(target) = model(|m| m.route_at(x, y, true)).flatten() {
+                    ROUTE_PRESS.with(|p| *p.borrow_mut() = Some(target));
+                    return 0;
+                }
                 let capture = model(|m| {
                     if m.hit_handle(x, y) {
                         m.toggle_side();
@@ -1659,8 +1876,30 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 0
             }
+            WM_RBUTTONUP => {
+                crate::number_edit::finish(hwnd, false, true);
+                let (x, y) = coords(l);
+                if let Some(app) = model(|m| m.route_at(x, y, false)).flatten() {
+                    open_route(hwnd, app, POINT { x, y: y + 8 });
+                }
+                0
+            }
             WM_LBUTTONUP => {
-                let (x, _) = coords(l);
+                let (x, y) = coords(l);
+                if NAV_PRESS.with(|p| p.replace(false)) {
+                    if model(|m| m.navigation(x, y)).unwrap_or(false) {
+                        hide(hwnd);
+                        crate::popup::show_existing(true, false, false);
+                    }
+                    return 0;
+                }
+                let route = ROUTE_PRESS.with(|p| p.borrow_mut().take());
+                if let Some(app) = route {
+                    if model(|m| m.route_at(x, y, true)).flatten().as_ref() == Some(&app) {
+                        open_route(hwnd, app, POINT { x, y: y + 8 });
+                    }
+                    return 0;
+                }
                 let dragging = model(|m| {
                     if let Some((v, origin)) = m.drag.clone() {
                         m.set_at(v, origin, x);
@@ -1700,6 +1939,75 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         hide(hwnd);
                     }
                     return 0;
+                }
+                if w as u16 == 0x71 {
+                    // F2 edits the focused numeric value.
+                    let target = model(|m| {
+                        if m.selector {
+                            return None;
+                        }
+                        let key = m.focused.as_ref()?;
+                        for pane in [Pane::Main, Pane::Side] {
+                            if pane == Pane::Side && !m.side_open {
+                                continue;
+                            }
+                            for row in m.rows(pane) {
+                                if let Kind::Slider(v, master) = &row.kind {
+                                    if &v.key == key {
+                                        let rect = m.number_rect(pane, &row, *master);
+                                        let p = m.panel(pane);
+                                        if rect.top >= p.top + TITLE
+                                            && rect.bottom <= p.top + TITLE + m.view(pane)
+                                        {
+                                            return Some((v.clone(), rect));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        None
+                    })
+                    .flatten();
+                    if let Some((v, rect)) = target {
+                        edit_number(hwnd, v, rect);
+                        return 0;
+                    }
+                }
+                if w as u16 == VK_RETURN {
+                    let target = model(|m| {
+                        if m.selector {
+                            return None;
+                        }
+                        let key = m.focused.as_ref()?;
+                        for pane in [Pane::Main, Pane::Side] {
+                            if pane == Pane::Side && !m.side_open {
+                                continue;
+                            }
+                            for row in m.rows(pane) {
+                                if let Kind::Slider(v, false) = row.kind {
+                                    if &v.key == key {
+                                        let p = m.panel(pane);
+                                        return AppTarget::from_volume(&v).map(|a| {
+                                            (
+                                                a,
+                                                POINT {
+                                                    x: p.left + ROUTE_X,
+                                                    y: p.top + TITLE + row.y - m.scroll(pane)
+                                                        + row.h,
+                                                },
+                                            )
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        None
+                    })
+                    .flatten();
+                    if let Some((app, point)) = target {
+                        open_route(hwnd, app, point);
+                        return 0;
+                    }
                 }
                 model(|m| {
                     if m.selector {
@@ -1826,7 +2134,7 @@ pub fn toggle(rect: Option<tray_icon::Rect>) -> Result<()> {
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 cls.as_ptr(),
                 wide("SoundFlow Volume Mixer").as_ptr(),
-                WS_POPUP,
+                WS_POPUP | WS_CLIPCHILDREN,
                 0,
                 0,
                 W,

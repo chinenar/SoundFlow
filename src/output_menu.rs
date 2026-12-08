@@ -26,6 +26,7 @@ enum Action {
     Playback,
     Recording,
     Monitor,
+    Mixer,
     Settings,
     Quit,
     Option(usize),
@@ -150,6 +151,7 @@ pub unsafe fn draw(l: isize) -> bool {
             Action::Playback => 0xe767,
             Action::Recording => 0xe720,
             Action::Monitor => 0xe7f6,
+            Action::Mixer => 0xe9e9,
             Action::Settings => 0xe713,
             Action::Quit => 0xe7e8,
             Action::Option(_) => 0,
@@ -494,6 +496,7 @@ pub fn show(owner: HWND, rect: Option<tray_icon::Rect>) -> Result<()> {
         Row::new("Playback devices", false, Action::Playback),
         Row::new("Recording devices", false, Action::Recording),
         Row::separator(),
+        Row::new("Volume Mixer", false, Action::Mixer),
         Row::new("Monitor", false, Action::Monitor),
         Row::new("Settings", false, Action::Settings),
         Row::separator(),
@@ -506,6 +509,9 @@ pub fn show(owner: HWND, rect: Option<tray_icon::Rect>) -> Result<()> {
         }
         Action::Playback => sound_tab(false)?,
         Action::Recording => sound_tab(true)?,
+        Action::Mixer => unsafe {
+            PostMessageW(owner, crate::popup::MONITOR_MENU_MESSAGE, 0, 0);
+        },
         Action::Monitor => unsafe {
             PostMessageW(owner, crate::popup::SHOW_MESSAGE, 0, 0);
         },

@@ -23,6 +23,12 @@ pub struct Cli {
     /// Print the current default playback tooltip without opening the app
     #[arg(long)]
     pub tray_status: bool,
+    /// Verify monitor output selections by endpoint ID without starting audio
+    #[arg(long)]
+    pub monitor_output_report: bool,
+    /// Compare audio scheduling modes with a muted output (does not record audio)
+    #[arg(long)]
+    pub latency_probe: bool,
     /// List Windows playback endpoints and their current default
     #[arg(long)]
     pub system_output_list: bool,

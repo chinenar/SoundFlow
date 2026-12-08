@@ -1,9 +1,11 @@
 #![windows_subsystem = "windows"]
 
+mod app_route;
 mod audio;
 mod cli;
 mod config;
 mod dsp;
+mod latency;
 mod mixer_audio;
 mod mixer_icons;
 mod mixer_theme;
@@ -11,6 +13,7 @@ mod mixer_ui;
 mod mouse_wheel;
 #[cfg(feature = "noise-cancellation")]
 mod noise_cancellation;
+mod number_edit;
 mod output_menu;
 mod panel_ui;
 mod popup;
@@ -128,6 +131,12 @@ fn run(cli: Cli) -> Result<()> {
             println!("takes effect at your next login");
         }
         return Ok(());
+    }
+    if cli.latency_probe {
+        return audio::probe_latency();
+    }
+    if cli.monitor_output_report {
+        return audio::report_output();
     }
     if cli.tray_status {
         println!(
@@ -251,9 +260,11 @@ fn run(cli: Cli) -> Result<()> {
         config.volume_percent = config.volume_percent.min(200);
         config.delay_ms = config.delay_ms.min(200);
     }
+    let initial_preferences = preferences::Preferences::load();
     let selection = Arc::new(Mutex::new(audio::Selection {
         input: config.input_device.clone(),
-        output: config.output_device.clone(),
+        output: config.output_choice(),
+        mode: initial_preferences.latency,
     }));
     let monitoring = Arc::new(AtomicBool::new(smoke_test));
     let mut state = dsp::MonitorState::new();
@@ -276,7 +287,7 @@ fn run(cli: Cli) -> Result<()> {
         monitoring.clone(),
         selection.clone(),
     )?;
-    let mut hotkeys = preferences::Hotkeys::new(preferences::Preferences::load());
+    let mut hotkeys = preferences::Hotkeys::new(initial_preferences);
     mixer_theme::set_mode(hotkeys.prefs.theme);
     let mut popup = popup::Popup::new()?;
     let mut counters: Option<Arc<audio::Counters>> = None;
@@ -484,6 +495,7 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 popup::Action::ApplyPreferences(next) => {
                     let result = hotkeys.apply(next);
+                    selection.lock().unwrap().mode = hotkeys.prefs.latency;
                     mixer_theme::set_mode(hotkeys.prefs.theme);
                     mouse_wheel::set_mixer(hotkeys.prefs.wheel_mixer);
                     let mut status = hotkeys.status();
@@ -530,7 +542,7 @@ fn run(cli: Cli) -> Result<()> {
                     }
                 }
                 popup::Action::Input(index) => {
-                    if let Some(choice) = popup.selected(true, index) {
+                    if let Some(choice) = popup.selected_input(index) {
                         selection.lock().unwrap().input = choice.clone();
                         config.input_device = choice;
                         if let Err(e) = config.save() {
@@ -539,9 +551,9 @@ fn run(cli: Cli) -> Result<()> {
                     }
                 }
                 popup::Action::Output(index) => {
-                    if let Some(choice) = popup.selected(false, index) {
+                    if let Some(choice) = popup.selected_output(index) {
                         selection.lock().unwrap().output = choice.clone();
-                        config.output_device = choice;
+                        config.set_output(&choice);
                         if let Err(e) = config.save() {
                             log(&format!("Settings save failed: {e:#}"));
                         }

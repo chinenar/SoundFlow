@@ -2,6 +2,25 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputMode {
+    #[default]
+    FollowSoundFlow,
+    WindowsDefault,
+    Fixed,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OutputChoice {
+    #[default]
+    FollowSoundFlow,
+    WindowsDefault,
+    Fixed {
+        id: String,
+        name: String,
+    },
+    LegacyName(String),
+}
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
@@ -9,6 +28,9 @@ pub struct Config {
     pub volume_percent: u32,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
+    // None also supports migrating old configs with an explicit friendly name.
+    pub output_mode: Option<OutputMode>,
+    pub output_endpoint_id: Option<String>,
 }
 
 impl Default for Config {
@@ -18,11 +40,48 @@ impl Default for Config {
             volume_percent: 100,
             input_device: None,
             output_device: None,
+            output_mode: None,
+            output_endpoint_id: None,
         }
     }
 }
 
 impl Config {
+    pub fn output_choice(&self) -> OutputChoice {
+        match self.output_mode {
+            Some(OutputMode::FollowSoundFlow) => OutputChoice::FollowSoundFlow,
+            Some(OutputMode::WindowsDefault) => OutputChoice::WindowsDefault,
+            Some(OutputMode::Fixed) | None => match (&self.output_endpoint_id, &self.output_device)
+            {
+                (Some(id), name) => OutputChoice::Fixed {
+                    id: id.clone(),
+                    name: name.clone().unwrap_or_else(|| id.clone()),
+                },
+                (None, Some(name)) => OutputChoice::LegacyName(name.clone()),
+                (None, None) if self.output_mode == Some(OutputMode::Fixed) => {
+                    OutputChoice::LegacyName("Unavailable output".into())
+                }
+                (None, None) => OutputChoice::FollowSoundFlow,
+            },
+        }
+    }
+    pub fn set_output(&mut self, choice: &OutputChoice) {
+        self.output_device = None;
+        self.output_endpoint_id = None;
+        self.output_mode = Some(match choice {
+            OutputChoice::FollowSoundFlow => OutputMode::FollowSoundFlow,
+            OutputChoice::WindowsDefault => OutputMode::WindowsDefault,
+            OutputChoice::Fixed { id, name } => {
+                self.output_endpoint_id = Some(id.clone());
+                self.output_device = Some(name.clone());
+                OutputMode::Fixed
+            }
+            OutputChoice::LegacyName(name) => {
+                self.output_device = Some(name.clone());
+                OutputMode::Fixed
+            }
+        });
+    }
     pub fn path() -> Result<PathBuf> {
         Ok(dirs::config_dir()
             .context("finding the user's config directory")?
@@ -63,6 +122,30 @@ impl Config {
 mod tests {
     use super::*;
 
+    #[test]
+    fn playback_mode_defaults_and_legacy_migration() {
+        assert_eq!(
+            toml::from_str::<Config>("").unwrap().output_choice(),
+            OutputChoice::FollowSoundFlow
+        );
+        let mut c: Config = toml::from_str("output_device = \"Speakers\"").unwrap();
+        assert_eq!(
+            c.output_choice(),
+            OutputChoice::LegacyName("Speakers".into())
+        );
+        for choice in [
+            OutputChoice::FollowSoundFlow,
+            OutputChoice::WindowsDefault,
+            OutputChoice::Fixed {
+                id: "endpoint-2".into(),
+                name: "Speakers".into(),
+            },
+        ] {
+            c.set_output(&choice);
+            let reloaded: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+            assert_eq!(reloaded.output_choice(), choice);
+        }
+    }
     #[test]
     fn saves_replace_existing_config_without_leaving_a_temporary_file() {
         let directory = std::env::temp_dir().join(format!(

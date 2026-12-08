@@ -26,7 +26,7 @@ const CLASS: &str = "SoundFlow.Popup";
 const SETTINGS_CLASS: &str = "SoundFlow.Settings";
 const W: i32 = 430;
 const H: i32 = 450;
-const SH: i32 = 468;
+const SH: i32 = 550;
 pub const SHOW_MESSAGE: u32 = WM_APP + 20;
 pub const OUTPUT_MESSAGE: u32 = WM_APP + 21;
 pub const MONITOR_MENU_MESSAGE: u32 = WM_APP + 22;
@@ -47,10 +47,92 @@ pub enum Action {
     ApplyPreferences(Preferences),
     TrayWheel(i32),
 }
+#[derive(Clone)]
+struct OutputOption {
+    choice: crate::config::OutputChoice,
+    label: String,
+}
+fn output_options(choice: &crate::config::OutputChoice) -> (Vec<OutputOption>, usize) {
+    use crate::config::OutputChoice::*;
+    use crate::system_output;
+    let endpoints = system_output::list().unwrap_or_default();
+    let mut result = vec![
+        OutputOption {
+            choice: FollowSoundFlow,
+            label: "Follow SoundFlow Output".into(),
+        },
+        OutputOption {
+            choice: WindowsDefault,
+            label: "Windows default".into(),
+        },
+    ];
+    for ep in &endpoints {
+        let duplicate = endpoints
+            .iter()
+            .filter(|other| other.name == ep.name)
+            .count()
+            > 1;
+        // Suffix duplicates with a stable piece of the ID, not an unstable index.
+        let suffix = ep
+            .id
+            .chars()
+            .rev()
+            .take(9)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<String>();
+        let label = if duplicate {
+            format!("{} [{}]", ep.name, suffix.trim_end_matches('}'))
+        } else {
+            ep.name.clone()
+        };
+        result.push(OutputOption {
+            choice: Fixed {
+                id: ep.id.clone(),
+                name: ep.name.clone(),
+            },
+            label,
+        });
+    }
+    let index = result
+        .iter()
+        .position(|o| match (&o.choice, choice) {
+            (Fixed { id: a, .. }, Fixed { id: b, .. }) => a == b,
+            _ => &o.choice == choice,
+        })
+        .or_else(|| {
+            if let LegacyName(name) = choice {
+                let matches: Vec<_> = result
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| matches!(&o.choice,Fixed{name:n,..} if n==name))
+                    .collect();
+                if matches.len() == 1 {
+                    return Some(matches[0].0);
+                }
+            }
+            None
+        })
+        .unwrap_or_else(|| {
+            let label = match choice {
+                Fixed { name, .. } | LegacyName(name) => {
+                    format!("{name} (unavailable / ambiguous)")
+                }
+                _ => "Unavailable".into(),
+            };
+            result.push(OutputOption {
+                choice: choice.clone(),
+                label,
+            });
+            result.len() - 1
+        });
+    (result, index)
+}
 #[derive(Default)]
 struct Monitor {
     inputs: Vec<Option<String>>,
-    outputs: Vec<Option<String>>,
+    outputs: Vec<OutputOption>,
     input: usize,
     output: usize,
     volume: u32,
@@ -58,6 +140,7 @@ struct Monitor {
     enabled: bool,
     connected: bool,
     peak: f32,
+    engine_delay_ms: Option<u64>,
     drag: Option<bool>,
     focus: usize,
 }
@@ -104,7 +187,17 @@ unsafe fn paint_monitor(hwnd: HWND) {
                 fill(h, rect, t.bg);
                 header(h, W, "Monitor", "Listen to your microphone in real time", t);
                 field(h, 65, "Microphone", name(&m.inputs, m.input), W, t);
-                field(h, 139, "Playback device", name(&m.outputs, m.output), W, t);
+                field(
+                    h,
+                    139,
+                    "Playback device",
+                    m.outputs
+                        .get(m.output)
+                        .map(|o| o.label.as_str())
+                        .unwrap_or("Follow SoundFlow Output"),
+                    W,
+                    t,
+                );
                 slider(h, 216, "Monitor volume", m.volume, 200, "%", W, t);
                 slider(h, 276, "Monitor delay", m.delay, 200, " ms", W, t);
                 let db = (20.0 * m.peak.max(0.001).log10()).clamp(-60.0, 0.0);
@@ -132,11 +225,14 @@ unsafe fn paint_monitor(hwnd: HWND) {
                     round(h, r(20, 361, end, 367), t.accent, 5);
                 }
                 let status = if !m.enabled {
-                    "Off - microphone released"
+                    "Off - microphone released".to_owned()
                 } else if m.connected {
-                    "Live monitoring"
+                    match m.engine_delay_ms {
+                        Some(ms) => format!("Live monitoring | Engine ~{ms} ms"),
+                        None => "Live monitoring".into(),
+                    }
                 } else {
-                    "Connecting to selected devices..."
+                    "Connecting to selected devices...".into()
                 };
                 let dot = if m.enabled && m.connected {
                     0x62bd57
@@ -146,7 +242,7 @@ unsafe fn paint_monitor(hwnd: HWND) {
                 round(h, r(21, 378, 29, 386), dot, 8);
                 text(
                     h,
-                    status,
+                    &status,
                     r(37, 373, W - 20, 392),
                     t.muted,
                     12,
@@ -182,18 +278,26 @@ unsafe fn paint_monitor(hwnd: HWND) {
     }
 }
 fn pick(hwnd: HWND, input: bool) {
-    let (list, index) = MON.with(|m| {
+    let (labels, index) = MON.with(|m| {
         let m = m.borrow();
         if input {
-            (m.inputs.clone(), m.input)
+            (
+                m.inputs
+                    .iter()
+                    .map(|v| v.as_deref().unwrap_or("Windows default").to_owned())
+                    .collect::<Vec<_>>(),
+                m.input,
+            )
         } else {
-            (m.outputs.clone(), m.output)
+            (
+                m.outputs
+                    .iter()
+                    .map(|o| o.label.clone())
+                    .collect::<Vec<_>>(),
+                m.output,
+            )
         }
     });
-    let labels: Vec<_> = list
-        .iter()
-        .map(|v| v.as_deref().unwrap_or("Windows default").to_owned())
-        .collect();
     let mut p = POINT {
         x: 20,
         y: if input { 130 } else { 204 },
@@ -217,7 +321,30 @@ fn slider_action(input: bool, x: i32) {
         push(Action::Delay(v))
     }
 }
+fn edit_number(hwnd: HWND, volume: bool) {
+    let value = MON.with(|m| {
+        let mut m = m.borrow_mut();
+        m.focus = if volume { 3 } else { 4 };
+        if volume { m.volume } else { m.delay }
+    });
+    let y = if volume { 216 } else { 276 };
+    crate::number_edit::open(
+        hwnd,
+        r(W - 105, y, W - 20, y + 24),
+        value,
+        200,
+        Theme::current(),
+        move |v| {
+            push(if volume {
+                Action::Volume(v)
+            } else {
+                Action::Delay(v)
+            });
+        },
+    );
+}
 fn hide_monitor(hwnd: HWND) {
+    crate::number_edit::finish(hwnd, false, false);
     remember(hwnd, Panel::Monitor);
     unsafe {
         KillTimer(hwnd, 1);
@@ -228,6 +355,12 @@ fn hide_monitor(hwnd: HWND) {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            crate::number_edit::BLUR_MESSAGE => {
+                crate::number_edit::blur(hwnd, w as HWND);
+                0
+            }
+            WM_CTLCOLOREDIT => crate::number_edit::color(w as HDC, l as HWND)
+                .unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l)),
             WM_MEASUREITEM if crate::output_menu::measure(l) => 1,
             WM_DRAWITEM if crate::output_menu::draw(l) => 1,
             MONITOR_MENU_MESSAGE => {
@@ -271,7 +404,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             WM_TIMER => 0,
             WM_LBUTTONDOWN => {
                 let (x, y) = coords(l);
-                if contains(r(W - 48, 0, W, 44), x, y) {
+                crate::number_edit::finish(hwnd, false, false);
+                if contains(r(W - 105, 216, W - 20, 240), x, y) {
+                    edit_number(hwnd, true);
+                } else if contains(r(W - 105, 276, W - 20, 300), x, y) {
+                    edit_number(hwnd, false);
+                } else if contains(r(W - 48, 0, W, 44), x, y) {
                     hide_monitor(hwnd);
                 } else if contains(r(20, 90, W - 20, 130), x, y) {
                     pick(hwnd, true);
@@ -332,6 +470,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     match f {
                         1 => pick(hwnd, true),
                         2 => pick(hwnd, false),
+                        3 => edit_number(hwnd, true),
+                        4 => edit_number(hwnd, false),
                         5 => push(Action::Toggle),
                         6 => push(Action::Refresh),
                         _ => {}
@@ -499,6 +639,53 @@ unsafe fn paint_settings(hwnd: HWND) {
                     400,
                     DT_LEFT,
                 );
+                text(
+                    h,
+                    "MONITOR LATENCY",
+                    r(20, 408, W - 20, 429),
+                    t.muted,
+                    12,
+                    600,
+                    DT_LEFT,
+                );
+                for (i, mode) in crate::latency::Mode::ALL.into_iter().enumerate() {
+                    let x = 20 + i as i32 * 132;
+                    let selected = s.draft.latency == mode;
+                    let rect = r(x, 433, x + 126, 469);
+                    round(
+                        h,
+                        rect,
+                        if selected {
+                            t.selected
+                        } else if s.focus == 6 {
+                            t.hover
+                        } else {
+                            t.surface
+                        },
+                        8,
+                    );
+                    if selected {
+                        round(h, r(x + 1, 466, x + 125, 469), t.accent, 3);
+                    }
+                    text(
+                        h,
+                        mode.label(),
+                        rect,
+                        t.fg,
+                        14,
+                        if selected { 600 } else { 400 },
+                        DT_CENTER,
+                    );
+                }
+                text(
+                    h,
+                    "Adaptive buffer; hardware latency is additional.",
+                    r(20, 473, W - 20, 493),
+                    t.muted,
+                    12,
+                    400,
+                    DT_LEFT,
+                );
                 let message = if s.capture.is_some() {
                     "Press a key combination. Esc cancels."
                 } else if s.status.is_empty() {
@@ -509,7 +696,7 @@ unsafe fn paint_settings(hwnd: HWND) {
                 text(
                     h,
                     message,
-                    r(20, 408, W - 20, 429),
+                    r(20, 495, W - 20, 515),
                     if s.error { t.red } else { t.muted },
                     12,
                     400,
@@ -517,14 +704,14 @@ unsafe fn paint_settings(hwnd: HWND) {
                 );
                 button(
                     h,
-                    r(20, 433, 153, 460),
+                    r(20, 518, 153, 544),
                     "Reset defaults",
-                    if s.focus == 6 { t.selected } else { t.surface },
+                    if s.focus == 7 { t.selected } else { t.surface },
                     t.fg,
                 );
                 button(
                     h,
-                    r(W - 153, 433, W - 20, 460),
+                    r(W - 153, 518, W - 20, 544),
                     "Apply",
                     t.accent,
                     t.on_accent,
@@ -638,16 +825,26 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                     || contains(r(20, 345, W - 20, 383), x, y)
                 {
                     toggle_mouse(y < 343);
-                } else if contains(r(20, 433, 153, 460), x, y) {
+                } else if (433..469).contains(&y) && (20..W - 20).contains(&x) {
                     SET.with(|s| {
                         let mut s = s.borrow_mut();
+                        s.capture = None;
                         s.focus = 6;
+                        s.draft.latency =
+                            crate::latency::Mode::ALL[((x - 20) / 132).clamp(0, 2) as usize];
+                        s.status.clear();
+                        s.error = false;
+                    });
+                } else if contains(r(20, 518, 153, 544), x, y) {
+                    SET.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.focus = 7;
                         s.draft = Preferences::default();
                         s.capture = None;
                         s.status = "Defaults selected. Click Apply.".into();
                         s.error = false;
                     });
-                } else if contains(r(W - 153, 433, W - 20, 460), x, y) {
+                } else if contains(r(W - 153, 518, W - 20, 544), x, y) {
                     SET.with(|s| s.borrow_mut().capture = None);
                     apply_draft();
                 }
@@ -674,7 +871,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 if w as u16 == VK_TAB {
                     SET.with(|s| {
                         let mut s = s.borrow_mut();
-                        s.focus = s.focus % 7 + 1;
+                        s.focus = s.focus % 8 + 1;
                     });
                     InvalidateRect(hwnd, null(), 0);
                 } else if [VK_RETURN, VK_SPACE, VK_LEFT, VK_RIGHT].contains(&(w as u16)) {
@@ -694,13 +891,23 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                             };
                         }),
                         4 | 5 if activate => toggle_mouse(f == 4),
-                        6 if activate => SET.with(|s| {
+                        6 => SET.with(|s| {
+                            let mut s = s.borrow_mut();
+                            let modes = crate::latency::Mode::ALL;
+                            let i = modes
+                                .iter()
+                                .position(|m| *m == s.draft.latency)
+                                .unwrap_or(1);
+                            s.draft.latency =
+                                modes[(i + if w as u16 == VK_LEFT { 2 } else { 1 }) % 3];
+                        }),
+                        7 if activate => SET.with(|s| {
                             let mut s = s.borrow_mut();
                             s.draft = Preferences::default();
                             s.status = "Defaults selected. Click Apply.".into();
                             s.error = false;
                         }),
-                        0 | 7 if activate => apply_draft(),
+                        0 | 8 if activate => apply_draft(),
                         _ => {}
                     }
                     InvalidateRect(hwnd, null(), 0);
@@ -726,31 +933,38 @@ impl Popup {
         })
     }
     pub fn refresh_devices(&mut self, selection: &audio::Selection) {
-        let (input, output) = audio::device_names();
+        let (input, _) = audio::device_names();
         MON.with(|m| {
             let mut m = m.borrow_mut();
             (m.inputs, m.input) = options(input, &selection.input);
-            (m.outputs, m.output) = options(output, &selection.output);
+            (m.outputs, m.output) = output_options(&selection.output);
         });
         unsafe {
             InvalidateRect(self.hwnd, null(), 0);
         }
     }
-    pub fn selected(&self, input: bool, index: usize) -> Option<Option<String>> {
+    pub fn selected_input(&self, index: usize) -> Option<Option<String>> {
         let result = MON.with(|m| {
             let mut m = m.borrow_mut();
-            let v = if input {
-                m.inputs.get(index)
-            } else {
-                m.outputs.get(index)
-            }
-            .cloned();
+            let v = m.inputs.get(index).cloned();
             if v.is_some() {
-                if input {
-                    m.input = index
-                } else {
-                    m.output = index
-                }
+                m.input = index;
+            }
+            v
+        });
+        if result.is_some() {
+            unsafe {
+                InvalidateRect(self.hwnd, null(), 0);
+            }
+        }
+        result
+    }
+    pub fn selected_output(&self, index: usize) -> Option<crate::config::OutputChoice> {
+        let result = MON.with(|m| {
+            let mut m = m.borrow_mut();
+            let v = m.outputs.get(index).map(|o| o.choice.clone());
+            if v.is_some() {
+                m.output = index;
             }
             v
         });
@@ -879,9 +1093,17 @@ impl Popup {
         }
         let changed = MON.with(|m| {
             let mut m = m.borrow_mut();
-            let previous = (m.enabled, m.connected, m.volume, m.peak);
+            let previous = (m.enabled, m.connected, m.volume, m.peak, m.engine_delay_ms);
             m.enabled = state.enabled;
             m.connected = counters.is_some();
+            m.engine_delay_ms = if state.enabled {
+                counters
+                    .map(|c| c.engine_delay_us.load(Ordering::Relaxed))
+                    .filter(|v| *v > 0)
+                    .map(|us| (us + 500) / 1000)
+            } else {
+                None
+            };
             m.volume = state.volume_percent.min(200);
             let peak = if state.enabled {
                 counters
@@ -895,7 +1117,7 @@ impl Popup {
             } else {
                 0.0
             };
-            previous != (m.enabled, m.connected, m.volume, m.peak)
+            previous != (m.enabled, m.connected, m.volume, m.peak, m.engine_delay_ms)
         });
         if changed {
             unsafe {
@@ -907,6 +1129,7 @@ impl Popup {
 impl Drop for Popup {
     fn drop(&mut self) {
         unsafe {
+            crate::number_edit::finish(self.hwnd, false, false);
             remember(self.hwnd, Panel::Monitor);
             KillTimer(self.hwnd, 1);
             DestroyWindow(self.hwnd);

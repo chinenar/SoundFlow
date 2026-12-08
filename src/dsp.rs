@@ -78,6 +78,9 @@ pub fn take_due(
     let Some(before) = previous else {
         return (None, late);
     };
+    if before.at > now {
+        return (None, late);
+    }
     if let Some(after) = pending {
         let gap = after.at.saturating_sub(before.at);
         if gap > Duration::from_millis(3) || gap.is_zero() {
@@ -119,6 +122,10 @@ impl Resampler {
     }
 
     pub fn push(&mut self, frame: Frame, mut emit: impl FnMut(Frame)) {
+        if self.input_rate == self.output_rate {
+            emit(frame);
+            return;
+        }
         let Some(previous) = self.previous.replace(frame) else {
             emit(frame);
             return;

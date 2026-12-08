@@ -212,10 +212,11 @@ pub unsafe fn slider(
 ) {
     unsafe {
         text(h, label, r(20, y, w - 112, y + 24), t.fg, 14, 500, DT_LEFT);
+        round(h, r(w - 105, y, w - 20, y + 24), t.surface, 6);
         text(
             h,
             &format!("{value}{suffix}"),
-            r(w - 105, y, w - 20, y + 24),
+            r(w - 101, y, w - 25, y + 24),
             t.fg,
             15,
             600,
@@ -281,7 +282,7 @@ pub fn window(class: &str, title: &str, w: i32, h: i32, proc: WNDPROC) -> Result
             WS_EX_TOOLWINDOW,
             cls.as_ptr(),
             wide(title).as_ptr(),
-            WS_POPUP,
+            WS_POPUP | WS_CLIPCHILDREN,
             0,
             0,
             w,

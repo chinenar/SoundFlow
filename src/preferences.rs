@@ -82,6 +82,7 @@ pub struct Preferences {
     pub theme: ThemeMode,
     pub wheel_tray: bool,
     pub wheel_mixer: bool,
+    pub latency: crate::latency::Mode,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -97,6 +98,7 @@ impl Default for Preferences {
             theme: ThemeMode::System,
             wheel_tray: true,
             wheel_mixer: false,
+            latency: crate::latency::Mode::Balanced,
         }
     }
 }
@@ -259,6 +261,7 @@ mod tests {
         p.theme = ThemeMode::Light;
         p.wheel_tray = false;
         p.wheel_mixer = true;
+        p.latency = crate::latency::Mode::UltraLow;
         assert_eq!(
             toml::from_str::<Preferences>(&toml::to_string(&p).unwrap()).unwrap(),
             p
