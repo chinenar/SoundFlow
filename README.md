@@ -4,7 +4,7 @@ A lightweight native Windows audio mixer, playback-device switcher and real-time
 
 ## Install on Windows
 
-1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.1.6-windows-x64.exe** (or the newer version's Setup EXE).
+1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.1.7-windows-x64.exe** (or the newer version's Setup EXE).
 2. Run the installer. Accept the MIT license, choose an installation folder, and select whether to start SoundFlow at login or create a desktop shortcut.
 3. Click **Install**, then **Finish** with Launch SoundFlow selected. Its icon appears in the notification area (System Tray). No administrator rights are required.
 4. Search **SoundFlow**, **SoundFlow Mixer**, or **SoundFlow Settings** in Start or PowerToys Command Palette's application search. If the icon is in the hidden-icons area, drag it onto the taskbar or enable it under Windows taskbar settings.
@@ -18,6 +18,8 @@ Run the newer Setup EXE to upgrade an existing installation. If prompted to clos
 If Command Palette does not list the installed shortcuts immediately, quit and reopen Command Palette to rebuild its app index. The Start Menu shortcuts remain available independently.
 
 ## Use SoundFlow
+
+**Microphone reconnection:** when a selected USB microphone reappears with a different Windows numeric instance prefix (for example 4- to 5-), the monitor reconnects to the unique matching model if the original name is absent. Exact matches take priority. If multiple candidates match or the model changes, SoundFlow waits for manual selection rather than guessing. The saved choice is retained; the Monitor displays the resolved device. Fixed playback endpoint IDs are unchanged.
 
 **Monitor latency:** Settings > Monitor latency > Ultra Low / Balanced (default) / Stable, then Apply. The standard build sends native-rate timestamped capture samples straight to a bounded render queue, bypassing the processing worker and fixed 10 ms processing blocks. The renderer interpolates on the device clock and adapts its scheduling lead when timing becomes unstable. Profiles start with 2/5/12 ms of extra guard respectively, not 2/5/12 ms total latency. A profile change reconnects an active monitor. The Monitor status shows the estimated engine scheduling delay, not measured microphone-to-ear delay; driver, hardware, and Bluetooth transport can add latency. Zero requested delay remains the fastest allowed by the selected profile and device. The optional noise-cancellation build keeps its fixed-size block/filter path. The diagnostic --latency-probe compares the legacy block path and new profiles on the configured endpoints with muted output. Stop active monitoring before using this diagnostic.
 

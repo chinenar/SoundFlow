@@ -934,9 +934,14 @@ impl Popup {
     }
     pub fn refresh_devices(&mut self, selection: &audio::Selection) {
         let (input, _) = audio::device_names();
+        let resolved = selection
+            .input
+            .as_deref()
+            .and_then(audio::resolved_input_name)
+            .or_else(|| selection.input.clone());
         MON.with(|m| {
             let mut m = m.borrow_mut();
-            (m.inputs, m.input) = options(input, &selection.input);
+            (m.inputs, m.input) = options(input, &resolved);
             (m.outputs, m.output) = output_options(&selection.output);
         });
         unsafe {

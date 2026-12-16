@@ -75,6 +75,41 @@ fn unique_name(endpoints: Vec<crate::system_output::Endpoint>, name: &str) -> Op
     let id = matches.next()?.id;
     matches.next().is_none().then_some(id)
 }
+// Windows adds a numeric instance prefix inside the endpoint name when
+// a USB microphone is moved to another port. Strip only that prefix,
+// preserving the endpoint kind and the entire model name.
+fn microphone_model(name: &str) -> String {
+    if let Some((kind, rest)) = name.split_once(" (")
+        && let Some((number, model)) = rest.split_once("- ")
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && rest.ends_with(')')
+    {
+        return format!("{kind} ({model}").to_lowercase();
+    }
+    name.to_lowercase()
+}
+fn resolve_input(
+    endpoints: &[crate::system_output::Endpoint],
+    selected: &str,
+) -> Option<crate::system_output::Endpoint> {
+    let mut exact = endpoints
+        .iter()
+        .filter(|e| e.name.eq_ignore_ascii_case(selected));
+    if let Some(first) = exact.next() {
+        return exact.next().is_none().then(|| first.clone());
+    }
+    let model = microphone_model(selected);
+    let mut matches = endpoints
+        .iter()
+        .filter(|e| microphone_model(&e.name) == model);
+    let first = matches.next()?;
+    // Never guess between two attached microphones with the same model.
+    matches.next().is_none().then(|| first.clone())
+}
+pub fn resolved_input_name(selected: &str) -> Option<String> {
+    resolve_input(&crate::system_output::list_inputs().ok()?, selected).map(|e| e.name)
+}
 pub fn device_names() -> (Vec<String>, Vec<String>) {
     fn names(list: Result<Vec<crate::system_output::Endpoint>>) -> Vec<String> {
         let mut names: Vec<_> = list
@@ -124,7 +159,9 @@ impl Resolver {
     }
     fn current(&mut self, selection: &Selection) -> Option<Devices> {
         let input_id = match &selection.input {
-            Some(name) => unique_name(crate::system_output::list_inputs().ok()?, name),
+            Some(name) => {
+                resolve_input(&crate::system_output::list_inputs().ok()?, name).map(|e| e.id)
+            }
             None => crate::system_output::default_capture_id().ok(),
         };
         let output_id = output_id(&selection.output);
@@ -174,6 +211,10 @@ pub fn report_output() -> Result<()> {
     let _com = system_output::Com::new()?;
     let config = crate::config::Config::load()?;
     let host = cpal::default_host();
+    if let Some(name) = &config.input_device {
+        let actual = resolved_input_name(name).unwrap_or_else(|| "Unavailable or ambiguous".into());
+        println!("Configured input: {name} | Resolved: {actual}");
+    }
     for (label, choice) in [
         ("Follow SoundFlow Output", OutputChoice::FollowSoundFlow),
         ("Windows default", OutputChoice::WindowsDefault),
@@ -364,7 +405,10 @@ impl Controller {
                                     audio.counters.clone(),
                                     selected.output_name.clone(),
                                 ));
-                                crate::log("Audio connected to selected devices");
+                                crate::log(&format!(
+                                    "Audio connected: {} -> {}",
+                                    selected.input_name, selected.output_name
+                                ));
                                 active = Some((selected, audio, rx));
                             }
                             Err(error) => {
@@ -1049,7 +1093,68 @@ pub fn probe_latency() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::audio_fault;
+    use super::{audio_fault, resolve_input};
+    use crate::system_output::Endpoint;
+    fn ep(id: &str, name: &str) -> Endpoint {
+        Endpoint {
+            id: id.into(),
+            name: name.into(),
+            selected: false,
+        }
+    }
+    #[test]
+    fn microphone_replug_new_instance() {
+        let list = vec![
+            ep("new", "Microphone (5- Fantech Leviosa)"),
+            ep("other", "Microphone (Voicemod)"),
+        ];
+        assert_eq!(
+            resolve_input(&list, "Microphone (4- Fantech Leviosa)")
+                .unwrap()
+                .id,
+            "new"
+        );
+        assert_eq!(
+            resolve_input(&list, "Microphone (Fantech Leviosa)")
+                .unwrap()
+                .id,
+            "new"
+        );
+        assert!(resolve_input(&list, "Microphone (HyperX QuadCast S)").is_none());
+    }
+    #[test]
+    fn microphone_exact_match_and_ambiguity() {
+        let list = vec![
+            ep("a", "Microphone (5- Fantech Leviosa)"),
+            ep("b", "Microphone (6- Fantech Leviosa)"),
+        ];
+        assert_eq!(
+            resolve_input(&list, "Microphone (5- Fantech Leviosa)")
+                .unwrap()
+                .id,
+            "a"
+        );
+        assert!(resolve_input(&list, "Microphone (4- Fantech Leviosa)").is_none());
+        assert!(
+            resolve_input(
+                &[
+                    ep("a", "Microphone (Fantech Leviosa)"),
+                    ep("b", "Microphone (Fantech Leviosa)")
+                ],
+                "Microphone (Fantech Leviosa)"
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn microphone_does_not_match_different_models_or_endpoint_kind() {
+        let list = vec![
+            ep("a", "Microphone (5- Fantech Leviosa Pro)"),
+            ep("b", "Headset (5- Fantech Leviosa)"),
+        ];
+        assert!(resolve_input(&list, "Microphone (4- Fantech Leviosa)").is_none());
+        assert!(resolve_input(&[], "Microphone (4- Fantech Leviosa)").is_none());
+    }
     #[test]
     fn watchdog_requires_capture_playback_and_filter_progress() {
         let previous = [10, 20, 30, 0, 0];

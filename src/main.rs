@@ -606,6 +606,9 @@ fn run(cli: Cli) -> Result<()> {
                     monitor_output = Some(output);
                     counters = Some(current);
                     connections += 1;
+                    if !smoke_test {
+                        popup.refresh_devices(&selection.lock().unwrap());
+                    }
                 }
                 audio::Event::Waiting => {
                     monitor_output = None;
