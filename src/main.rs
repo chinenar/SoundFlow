@@ -6,6 +6,7 @@ mod cli;
 mod config;
 mod dsp;
 mod latency;
+mod mirror;
 mod mixer_audio;
 mod mixer_icons;
 mod mixer_theme;
@@ -369,6 +370,7 @@ fn run(cli: Cli) -> Result<()> {
         }
     }
     let mut tray_status = tray_status::Status::new();
+    let mut link = mirror::Link::default();
     // A low-frequency timer reads only the default endpoint; no mixer/session
     // enumeration or audio capture runs for this tooltip.
     let tooltip_timer = if smoke_test {
@@ -377,12 +379,18 @@ fn run(cli: Cli) -> Result<()> {
         unsafe { SetTimer(null_mut(), 0, 2000, None) }
     };
     enabled.set_checked(state.enabled);
-    tray_status.refresh(&tray, state.enabled, monitor_output.as_deref(), true);
+    tray_status.refresh(
+        &tray,
+        state.enabled,
+        monitor_output.as_deref(),
+        link.status(),
+        true,
+    );
     if !smoke_test && !cli.tray {
         if cli.settings {
             popup.show_settings(&hotkeys.prefs, &hotkeys.status());
         } else if cli.output_menu {
-            popup.system_output_menu(tray.rect());
+            popup.system_output_menu(tray.rect(), &mut config, &mut link);
         } else if cli.monitor_menu {
             // Use the same queued action as an existing instance.
             unsafe {
@@ -478,7 +486,7 @@ fn run(cli: Cli) -> Result<()> {
         let mut exit = false;
         if !smoke_test {
             if message.message == TRAY_CLICK_MESSAGE {
-                popup.system_output_menu(tray.rect());
+                popup.system_output_menu(tray.rect(), &mut config, &mut link);
             } else if message.message == TRAY_RIGHT_MESSAGE || mixer_hotkey {
                 popup.monitor_menu(tray.rect());
             }
@@ -514,7 +522,9 @@ fn run(cli: Cli) -> Result<()> {
                         Err(e) => log(&format!("Tray wheel volume: {e}")),
                     }
                 }
-                popup::Action::SystemOutput => popup.system_output_menu(tray.rect()),
+                popup::Action::SystemOutput => {
+                    popup.system_output_menu(tray.rect(), &mut config, &mut link)
+                }
                 popup::Action::MonitorMenu => {
                     popup.monitor_menu(tray.rect());
                 }
@@ -637,6 +647,7 @@ fn run(cli: Cli) -> Result<()> {
                 &tray,
                 state.enabled,
                 monitor_output.as_deref(),
+                link.status(),
                 message.message == TRAY_CLICK_MESSAGE
                     || message.message == mouse_wheel::TRAY_WHEEL_MESSAGE
                     || (message.message == WM_TIMER

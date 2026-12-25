@@ -1052,9 +1052,14 @@ impl Popup {
             InvalidateRect(self.hwnd, null(), 0);
         }
     }
-    pub fn system_output_menu(&self, rect: Option<tray_icon::Rect>) {
+    pub fn system_output_menu(
+        &self,
+        rect: Option<tray_icon::Rect>,
+        config: &mut crate::config::Config,
+        link: &mut crate::mirror::Link,
+    ) {
         crate::mixer_ui::close();
-        if let Err(e) = crate::output_menu::show(self.hwnd, rect) {
+        if let Err(e) = crate::output_menu::show(self.hwnd, rect, config, link) {
             crate::log(&format!("System output picker: {e}"));
             unsafe {
                 MessageBoxW(

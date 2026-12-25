@@ -23,6 +23,12 @@ const ROW_HEIGHT: u32 = 38;
 #[derive(Clone, Debug)]
 enum Action {
     Endpoint(String, String),
+    LinkOptions,
+    Link,
+    Unlink,
+    SetRole(bool, crate::mirror::Device),
+    Swap,
+    Level(u32),
     Playback,
     Recording,
     Monitor,
@@ -148,6 +154,9 @@ pub unsafe fn draw(l: isize) -> bool {
                     0xe767
                 }
             }
+            Action::LinkOptions => 0xe9e9,
+            Action::Link => 0xe71b,
+            Action::Unlink => 0xe8cd,
             Action::Playback => 0xe767,
             Action::Recording => 0xe720,
             Action::Monitor => 0xe7f6,
@@ -482,15 +491,148 @@ pub fn choose_option(
         _ => Ok(None),
     }
 }
-pub fn show(owner: HWND, rect: Option<tray_icon::Rect>) -> Result<()> {
-    let endpoints = system_output::list()?;
-    let mut rows: Vec<Row> = endpoints
+fn device_label(e: &system_output::Endpoint, devices: &[system_output::Endpoint]) -> String {
+    if devices.iter().filter(|item| item.name == e.name).count() > 1 {
+        let id = e.id.trim_end_matches('}');
+        let tail = id.get(id.len().saturating_sub(6)..).unwrap_or(id);
+        format!("[{tail}] {}", e.name)
+    } else {
+        e.name.clone()
+    }
+}
+
+fn role_menu(
+    primary: bool,
+    pair: &crate::mirror::Pair,
+    devices: &[system_output::Endpoint],
+    locked: bool,
+) -> Row {
+    let (label, chosen, other) = if primary {
+        ("Primary", &pair.primary, &pair.secondary)
+    } else {
+        ("Secondary", &pair.secondary, &pair.primary)
+    };
+    let name = match chosen {
+        None => "Choose device".to_owned(),
+        Some(d) => devices
+            .iter()
+            .find(|e| e.id == d.id)
+            .map(|e| device_label(e, devices))
+            .unwrap_or_else(|| format!("Offline · {}", d.name)),
+    };
+    let mut row = Row::new(format!("{label} · {name}"), false, Action::None);
+    if !locked {
+        row.children = devices
+            .iter()
+            .map(|e| {
+                let checked = chosen.as_ref().is_some_and(|d| d.id == e.id);
+                let action = if other.as_ref().is_some_and(|d| d.id == e.id) {
+                    Action::None
+                } else {
+                    Action::SetRole(primary, e.into())
+                };
+                let mut name = device_label(e, devices);
+                if e.selected {
+                    name = format!("Default · {name}");
+                }
+                Row::new(name, checked, action)
+            })
+            .collect();
+    }
+    row
+}
+
+fn link_rows(
+    pair: &crate::mirror::Pair,
+    devices: &[system_output::Endpoint],
+    link: &crate::mirror::Link,
+) -> Vec<Row> {
+    let active = link.active();
+    let ready = pair.ready(devices);
+    let mut options = Row::new("Audio Mirroring", false, Action::LinkOptions);
+    let mut level = Row::new(
+        format!("Secondary volume · {}%", pair.volume),
+        false,
+        Action::None,
+    );
+    level.children = [100, 90, 80, 75, 70, 60, 50, 40, 30, 25, 20, 10, 0]
         .into_iter()
-        .map(|e| Row::new(e.name.clone(), e.selected, Action::Endpoint(e.id, e.name)))
+        .map(|n| Row::new(format!("{n}%"), pair.volume == n, Action::Level(n)))
+        .collect();
+    options.children = vec![
+        role_menu(true, pair, devices, active),
+        role_menu(false, pair, devices, active),
+        level,
+    ];
+    if !active && pair.primary.is_some() && pair.secondary.is_some() {
+        options
+            .children
+            .push(Row::new("Swap primary and secondary", false, Action::Swap));
+    }
+    let mut result = vec![];
+    if active || ready {
+        let toggle = if active {
+            Row::new(format!("Unlink · {}", link.status()), false, Action::Unlink)
+        } else {
+            Row::new("Link devices", false, Action::Link)
+        };
+        options.children.push(Row::separator());
+        options.children.push(toggle.clone());
+        result.push(toggle);
+    } else {
+        options.children.push(Row::new(
+            if pair.primary.is_some() && pair.secondary.is_some() {
+                "Reconnect both devices to link"
+            } else {
+                "Choose both devices to link"
+            },
+            false,
+            Action::None,
+        ));
+    }
+    if !active && !link.status().is_empty() {
+        options.label = format!("Audio Mirroring · {}", link.status());
+    }
+    result.push(options);
+    result
+}
+
+fn save_pair(config: &mut crate::config::Config, next: crate::mirror::Pair) -> Result<()> {
+    let old = std::mem::replace(&mut config.link, next);
+    if let Err(e) = config.save() {
+        config.link = old;
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn show(
+    owner: HWND,
+    rect: Option<tray_icon::Rect>,
+    config: &mut crate::config::Config,
+    link: &mut crate::mirror::Link,
+) -> Result<()> {
+    let endpoints = system_output::list()?;
+    let mut pair = config.link.clone();
+    pair.volume = pair.volume.min(100);
+    if pair.primary.is_none() {
+        pair.primary = endpoints.iter().find(|e| e.selected).map(Into::into);
+    }
+    let mut rows: Vec<Row> = endpoints
+        .iter()
+        .map(|e| {
+            Row::new(
+                device_label(e, &endpoints),
+                e.selected,
+                Action::Endpoint(e.id.clone(), e.name.clone()),
+            )
+        })
         .collect();
     if rows.is_empty() {
         rows.push(Row::new("No playback devices", false, Action::None));
     }
+    rows.push(Row::separator());
+    rows.extend(link_rows(&pair, &endpoints, link));
     rows.extend([
         Row::separator(),
         Row::new("Playback devices", false, Action::Playback),
@@ -506,6 +648,27 @@ pub fn show(owner: HWND, rect: Option<tray_icon::Rect>) -> Result<()> {
         Action::Endpoint(id, name) => {
             system_output::set_default(&id)?;
             crate::log(&format!("System playback changed to {name}"));
+        }
+        Action::Link => link.start(&pair)?,
+        Action::Unlink => link.stop(),
+        Action::Level(level) => {
+            pair.volume = level;
+            save_pair(config, pair)?;
+            link.volume(level);
+        }
+        Action::SetRole(primary, device) => {
+            if primary {
+                pair.primary = Some(device);
+            } else {
+                pair.secondary = Some(device);
+            }
+            save_pair(config, pair)?;
+            link.stop();
+        }
+        Action::Swap => {
+            std::mem::swap(&mut pair.primary, &mut pair.secondary);
+            save_pair(config, pair)?;
+            link.stop();
         }
         Action::Playback => sound_tab(false)?,
         Action::Recording => sound_tab(true)?,
@@ -528,6 +691,34 @@ pub fn show(owner: HWND, rect: Option<tray_icon::Rect>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn link_choices_use_ids_and_never_offer_a_feedback_loop() {
+        let devices = ["one", "two"].map(|id| system_output::Endpoint {
+            id: id.into(),
+            name: "Display".into(),
+            selected: id == "one",
+        });
+        let mut pair = crate::mirror::Pair {
+            primary: Some((&devices[0]).into()),
+            ..Default::default()
+        };
+        let link = crate::mirror::Link::default();
+        let rows = link_rows(&pair, &devices, &link);
+        assert_eq!(rows.len(), 1);
+        let targets = &rows[0].children[1].children;
+        assert!(matches!(targets[0].action, Action::None));
+        assert!(matches!(targets[1].action, Action::SetRole(false, _)));
+        assert_ne!(
+            device_label(&devices[0], &devices),
+            device_label(&devices[1], &devices)
+        );
+        pair.secondary = Some((&devices[1]).into());
+        assert!(matches!(
+            link_rows(&pair, &devices, &link)[0].action,
+            Action::Link
+        ));
+        assert_eq!(link_rows(&pair, &devices[1..], &link).len(), 1);
+    }
     fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
             left,

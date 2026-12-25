@@ -85,13 +85,22 @@ impl Status {
         tray: &TrayIcon,
         enabled: bool,
         monitor: Option<&str>,
+        link: &str,
         read_output: bool,
     ) {
         if read_output {
             self.output = crate::system_output::default_status()
                 .unwrap_or_else(|_| "No playback device".into());
         }
-        let text = format_status(enabled, monitor, &self.output);
+        let status = format_status(enabled, monitor, &self.output);
+        let text = if link.is_empty() {
+            status
+        } else {
+            short(
+                &status.replacen("SoundFlow |", &format!("SoundFlow | {link} |"), 1),
+                127,
+            )
+        };
         if read_output || self.last != text {
             // Also restore the current tooltip after Explorer recreates its
             // tray; do not spam logs when only reapplying the same text.

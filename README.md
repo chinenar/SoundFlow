@@ -4,7 +4,7 @@ A lightweight native Windows audio mixer, playback-device switcher and real-time
 
 ## Install on Windows
 
-1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.1.7-windows-x64.exe** (or the newer version's Setup EXE).
+1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.2.0-windows-x64.exe** (or the newer version's Setup EXE).
 2. Run the installer. Accept the MIT license, choose an installation folder, and select whether to start SoundFlow at login or create a desktop shortcut.
 3. Click **Install**, then **Finish** with Launch SoundFlow selected. Its icon appears in the notification area (System Tray). No administrator rights are required.
 4. Search **SoundFlow**, **SoundFlow Mixer**, or **SoundFlow Settings** in Start or PowerToys Command Palette's application search. If the icon is in the hidden-icons area, drag it onto the taskbar or enable it under Windows taskbar settings.
@@ -18,6 +18,18 @@ Run the newer Setup EXE to upgrade an existing installation. If prompted to clos
 If Command Palette does not list the installed shortcuts immediately, quit and reopen Command Palette to rebuild its app index. The Start Menu shortcuts remain available independently.
 
 ## Use SoundFlow
+
+### Link two playback devices
+
+1. Pick the headphones as the regular Windows output in the left-click tray menu. Open **Audio Mirroring** and choose **Primary** (the device to copy) and **Secondary** (for example the HDMI output connected to a capture card). The current default is suggested as the first primary.
+2. Click **Link devices** in the tray menu. The tooltip shows **Linked** when the streams are open. Adjust **Audio Mirroring > Secondary volume** independently of the primary Windows master slider. The secondary device's own Windows volume and mute still apply.
+3. Click **Unlink** before changing the pair. Disconnecting either endpoint ends the link. Plugging it back in or restarting SoundFlow never starts a new link automatically. The selected IDs and copy volume are remembered. If Windows assigns a new ID, select the device again.
+
+Link copies the shared-mode mix on the selected primary, including notifications, voice chat and any microphone monitoring played there. **Muting the headphones may still send sound. Use Unlink to stop sending.** Only applications playing to that endpoint are included. Link never changes Windows defaults, app routing or physical device levels. Switching the Windows default does not move the link to a new primary.
+
+Use mono or stereo primary playback and a shared-mode float mix. The copy uses a short stereo buffer and adapts to differences in device clocks. The primary signal stays on its normal path. On the recording PC, capture the HDMI audio once in OBS to avoid doubling.
+
+### Other controls
 
 **Microphone reconnection:** when a selected USB microphone reappears with a different Windows numeric instance prefix (for example 4- to 5-), the monitor reconnects to the unique matching model if the original name is absent. Exact matches take priority. If multiple candidates match or the model changes, SoundFlow waits for manual selection rather than guessing. The saved choice is retained; the Monitor displays the resolved device. Fixed playback endpoint IDs are unchanged.
 

@@ -24,6 +24,7 @@ pub enum OutputChoice {
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
+    pub link: crate::mirror::Pair,
     pub delay_ms: u32,
     pub volume_percent: u32,
     pub input_device: Option<String>,
@@ -37,6 +38,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             delay_ms: 0,
+            link: crate::mirror::Pair::default(),
             volume_percent: 100,
             input_device: None,
             output_device: None,
