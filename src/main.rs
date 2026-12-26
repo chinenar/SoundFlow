@@ -383,6 +383,12 @@ fn run(cli: Cli) -> Result<()> {
     }
     let mut tray_status = tray_status::Status::new();
     let mut link = mirror::Link::default();
+    if !smoke_test
+        && config.link.auto_link
+        && let Err(e) = link.start(&config.link)
+    {
+        log(&format!("Could not start Auto Link: {e:#}"));
+    }
     // A low-frequency timer reads only the default endpoint; no mixer/session
     // enumeration or audio capture runs for this tooltip.
     let tooltip_timer = if smoke_test {

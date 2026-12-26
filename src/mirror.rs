@@ -1,6 +1,6 @@
-//! A one-shot link between two render endpoints. No default-device changes,
-//! no automatic reconnect and no fallback to a different endpoint.
+//! Manual device pairs and optional following of the SoundFlow playback output.
 mod bridge;
+mod follow;
 
 use crate::system_output::{self, Endpoint};
 use anyhow::{Context, Result, ensure};
@@ -32,6 +32,7 @@ impl From<&Endpoint> for Device {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Pair {
+    pub auto_link: bool,
     pub primary: Option<Device>,
     pub secondary: Option<Device>,
     pub volume: u32,
@@ -39,6 +40,7 @@ pub struct Pair {
 impl Default for Pair {
     fn default() -> Self {
         Self {
+            auto_link: false,
             primary: None,
             secondary: None,
             volume: 100,
@@ -119,13 +121,25 @@ impl Control {
 
 #[derive(Default)]
 pub struct Link {
+    auto: Option<follow::Auto>,
     worker: Option<(Arc<Control>, JoinHandle<()>)>,
 }
 impl Link {
     pub fn active(&self) -> bool {
         self.worker.as_ref().is_some_and(|(c, _)| c.active())
     }
+    pub fn output_changed(&self) {
+        if let Some(auto) = &self.auto {
+            auto.wake();
+        }
+    }
+    pub fn last_auto_primary(&self) -> Option<Device> {
+        self.auto.as_ref().and_then(follow::Auto::last)
+    }
     pub fn status(&self) -> &'static str {
+        if let Some(auto) = &self.auto {
+            return auto.status();
+        }
         match self.worker.as_ref().map(|(c, _)| c.state.load(Relaxed)) {
             Some(STARTING) => "Linking",
             Some(LIVE) => "Linked",
@@ -135,11 +149,15 @@ impl Link {
         }
     }
     pub fn volume(&self, value: u32) {
+        if let Some(auto) = &self.auto {
+            auto.volume(value);
+        }
         if let Some((c, _)) = &self.worker {
             c.volume.store(value.min(100), Relaxed);
         }
     }
     pub fn stop(&mut self) {
+        self.auto = None;
         if let Some((c, worker)) = self.worker.take() {
             c.state.store(OFF, Relaxed);
             worker.thread().unpark();
@@ -147,6 +165,11 @@ impl Link {
         }
     }
     pub fn start(&mut self, pair: &Pair) -> Result<()> {
+        if pair.auto_link {
+            self.stop();
+            self.auto = Some(follow::Auto::start(pair)?);
+            return Ok(());
+        }
         pair.endpoints()?;
         ensure!(
             pair.available(),
@@ -235,7 +258,9 @@ fn open(
     if control.active() {
         render.play()?;
         capture.play()?;
-        control.started();
+        if !pair.auto_link {
+            control.started();
+        }
     }
     Ok((capture, render))
 }
@@ -278,6 +303,7 @@ mod tests {
             primary: Some((&ep("A")).into()),
             secondary: Some((&ep("B")).into()),
             volume: 75,
+            auto_link: false,
         };
         assert!(pair.ready(&[ep("A"), ep("B")]));
         assert!(!pair.ready(&[ep("A"), ep("C")]));
@@ -312,6 +338,7 @@ mod tests {
             primary: Some((&ep("a")).into()),
             secondary: Some((&ep("b")).into()),
             volume: 60,
+            auto_link: false,
         };
         let saved = toml::to_string(&config).unwrap();
         let reloaded: crate::config::Config = toml::from_str(&saved).unwrap();
@@ -335,6 +362,7 @@ mod tests {
             primary: Some(endpoint("SOUNDFLOW_TEST_PRIMARY")?),
             secondary: Some(endpoint("SOUNDFLOW_TEST_SECONDARY")?),
             volume: 0,
+            auto_link: false,
         };
         let (a, b) = pair.endpoints()?;
         let before = system_output::default_render_id(true)?;

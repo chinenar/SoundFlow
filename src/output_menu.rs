@@ -24,6 +24,9 @@ const ROW_HEIGHT: u32 = 38;
 enum Action {
     Endpoint(String, String),
     LinkOptions,
+    AutoLink,
+    AutoTarget(crate::mirror::Device),
+    LinkCurrent(crate::mirror::Device),
     Link,
     Unlink,
     SetRole(bool, crate::mirror::Device),
@@ -155,7 +158,8 @@ pub unsafe fn draw(l: isize) -> bool {
                 }
             }
             Action::LinkOptions => 0xe9e9,
-            Action::Link => 0xe71b,
+            Action::Link | Action::LinkCurrent(_) => 0xe71b,
+            Action::AutoLink => 0xe895,
             Action::Unlink => 0xe8cd,
             Action::Playback => 0xe767,
             Action::Recording => 0xe720,
@@ -526,7 +530,7 @@ fn role_menu(
             .iter()
             .map(|e| {
                 let checked = chosen.as_ref().is_some_and(|d| d.id == e.id);
-                let action = if other.as_ref().is_some_and(|d| d.id == e.id) {
+                let action = if !pair.auto_link && other.as_ref().is_some_and(|d| d.id == e.id) {
                     Action::None
                 } else {
                     Action::SetRole(primary, e.into())
@@ -559,11 +563,65 @@ fn link_rows(
         .into_iter()
         .map(|n| Row::new(format!("{n}%"), pair.volume == n, Action::Level(n)))
         .collect();
+    let current = devices.iter().find(|d| d.selected);
+    let mut auto = Row::new("Auto Link Device", pair.auto_link, Action::AutoLink);
+    if pair.secondary.is_none() && !pair.auto_link {
+        // The first selection pins a secondary even when it is today's default.
+        auto.children = devices
+            .iter()
+            .map(|d| {
+                Row::new(
+                    format!("To · {}", device_label(d, devices)),
+                    false,
+                    Action::AutoTarget(d.into()),
+                )
+            })
+            .collect();
+        if auto.children.is_empty() {
+            auto.action = Action::None;
+        }
+    }
+    let primary = if pair.auto_link {
+        let name = current
+            .map(|e| device_label(e, devices))
+            .unwrap_or_else(|| "No output".into());
+        Row::new(
+            format!("Follow SoundFlow Output · {name}"),
+            false,
+            Action::None,
+        )
+    } else {
+        role_menu(true, pair, devices, active)
+    };
     options.children = vec![
-        role_menu(true, pair, devices, active),
+        primary,
         role_menu(false, pair, devices, active),
         level,
+        Row::separator(),
+        auto,
     ];
+    if pair.auto_link {
+        let label = if link.status().is_empty() {
+            "Auto · Unavailable"
+        } else {
+            link.status()
+        };
+        let stop = Row::new(format!("Unlink · {label}"), false, Action::Unlink);
+        options.children.push(stop.clone());
+        return vec![stop, options];
+    }
+    if let Some(primary) = current
+        && let Some(secondary) = &pair.secondary
+        && primary.id != secondary.id
+        && devices.iter().any(|d| d.id == secondary.id)
+        && pair.primary.as_ref().is_none_or(|d| d.id != primary.id)
+    {
+        options.children.push(Row::new(
+            "Link current output",
+            false,
+            Action::LinkCurrent(primary.into()),
+        ));
+    }
     if !active && pair.primary.is_some() && pair.secondary.is_some() {
         options
             .children
@@ -606,6 +664,32 @@ fn save_pair(config: &mut crate::config::Config, next: crate::mirror::Pair) -> R
     Ok(())
 }
 
+fn manual_pair(
+    mut pair: crate::mirror::Pair,
+    last: Option<crate::mirror::Device>,
+) -> crate::mirror::Pair {
+    pair.auto_link = false;
+    pair.primary = last.or(pair.primary).filter(|d| {
+        pair.secondary
+            .as_ref()
+            .is_none_or(|s| !s.id.eq_ignore_ascii_case(&d.id))
+    });
+    pair
+}
+fn enable_auto(
+    config: &mut crate::config::Config,
+    link: &mut crate::mirror::Link,
+    mut pair: crate::mirror::Pair,
+) -> Result<()> {
+    pair.auto_link = true;
+    save_pair(config, pair)?;
+    if let Err(e) = link.start(&config.link) {
+        config.link.auto_link = false;
+        config.save()?;
+        return Err(e);
+    }
+    Ok(())
+}
 pub fn show(
     owner: HWND,
     rect: Option<tray_icon::Rect>,
@@ -615,8 +699,11 @@ pub fn show(
     let endpoints = system_output::list()?;
     let mut pair = config.link.clone();
     pair.volume = pair.volume.min(100);
-    if pair.primary.is_none() {
-        pair.primary = endpoints.iter().find(|e| e.selected).map(Into::into);
+    if !pair.auto_link && pair.primary.is_none() {
+        pair.primary = endpoints
+            .iter()
+            .find(|e| e.selected && pair.secondary.as_ref().is_none_or(|s| s.id != e.id))
+            .map(Into::into);
     }
     let mut rows: Vec<Row> = endpoints
         .iter()
@@ -647,10 +734,32 @@ pub fn show(
     match show_rows(owner, rect, &rows)? {
         Action::Endpoint(id, name) => {
             system_output::set_default(&id)?;
+            link.output_changed();
             crate::log(&format!("System playback changed to {name}"));
         }
-        Action::Link => link.start(&pair)?,
-        Action::Unlink => link.stop(),
+        Action::Link => {
+            save_pair(config, pair)?;
+            link.start(&config.link)?;
+        }
+        Action::LinkCurrent(current) => {
+            pair.primary = Some(current);
+            save_pair(config, pair)?;
+            link.start(&config.link)?;
+        }
+        Action::AutoTarget(secondary) => {
+            pair.secondary = Some(secondary);
+            enable_auto(config, link, pair)?;
+        }
+        Action::AutoLink if !pair.auto_link => enable_auto(config, link, pair)?,
+        Action::AutoLink | Action::Unlink => {
+            let last = link.last_auto_primary();
+            link.stop();
+            if pair.auto_link {
+                // Unlink immediately, even when the preferences file cannot be written.
+                config.link = manual_pair(pair, last);
+                config.save()?;
+            }
+        }
         Action::Level(level) => {
             pair.volume = level;
             save_pair(config, pair)?;
@@ -662,8 +771,12 @@ pub fn show(
             } else {
                 pair.secondary = Some(device);
             }
-            save_pair(config, pair)?;
-            link.stop();
+            if pair.auto_link {
+                enable_auto(config, link, pair)?;
+            } else {
+                save_pair(config, pair)?;
+                link.stop();
+            }
         }
         Action::Swap => {
             std::mem::swap(&mut pair.primary, &mut pair.secondary);
@@ -718,6 +831,46 @@ mod tests {
             Action::Link
         ));
         assert_eq!(link_rows(&pair, &devices[1..], &link).len(), 1);
+    }
+    #[test]
+    fn auto_off_remembers_last_real_primary_and_only_offers_manual_changes() {
+        let devices = ["usb", "bt", "hdmi"].map(|id| system_output::Endpoint {
+            id: id.into(),
+            name: id.into(),
+            selected: id == "bt",
+        });
+        let pair = crate::mirror::Pair {
+            primary: Some((&devices[0]).into()),
+            secondary: Some((&devices[2]).into()),
+            volume: 60,
+            auto_link: true,
+        };
+        let link = crate::mirror::Link::default();
+        let rows = link_rows(&pair, &devices, &link);
+        let auto = &rows.last().unwrap().children;
+        assert!(
+            auto.iter()
+                .any(|r| r.checked && matches!(r.action, Action::AutoLink))
+        );
+        assert!(auto[0].children.is_empty());
+        assert!(auto[0].label.contains("bt"));
+        assert!(
+            !auto
+                .iter()
+                .any(|r| matches!(r.action, Action::Swap | Action::LinkCurrent(_)))
+        );
+        let manual = manual_pair(pair, Some((&devices[0]).into()));
+        assert!(!manual.auto_link);
+        assert_eq!(manual.primary.as_ref().unwrap().id, "usb");
+        let rows = link_rows(&manual, &devices, &link);
+        assert!(
+            rows.last()
+                .unwrap()
+                .children
+                .iter()
+                .any(|r| matches!(&r.action,Action::LinkCurrent(d) if d.id=="bt"))
+        );
+        assert_eq!(manual.secondary.as_ref().unwrap().id, "hdmi");
     }
     fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
