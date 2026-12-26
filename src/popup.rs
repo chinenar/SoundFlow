@@ -131,7 +131,7 @@ fn output_options(choice: &crate::config::OutputChoice) -> (Vec<OutputOption>, u
 }
 #[derive(Default)]
 struct Monitor {
-    inputs: Vec<Option<String>>,
+    inputs: Vec<InputOption>,
     outputs: Vec<OutputOption>,
     input: usize,
     output: usize,
@@ -164,19 +164,50 @@ fn push(action: Action) {
 pub fn actions() -> Vec<Action> {
     ACTIONS.with(|a| std::mem::take(&mut *a.borrow_mut()))
 }
-fn options(names: Vec<String>, selected: &Option<String>) -> (Vec<Option<String>>, usize) {
-    let mut opts = vec![None];
-    opts.extend(names.into_iter().map(Some));
-    if selected.is_some() && !opts.contains(selected) {
-        opts.push(selected.clone());
-    }
-    let i = opts.iter().position(|v| v == selected).unwrap_or(0);
-    (opts, i)
+struct InputOption {
+    mic: Option<crate::mic_levels::Mic>,
+    label: String,
 }
-fn name(list: &[Option<String>], i: usize) -> &str {
-    list.get(i)
-        .and_then(|v| v.as_deref())
-        .unwrap_or("Windows default")
+fn input_options(
+    inputs: &[crate::system_output::Endpoint],
+    fixed: Option<&crate::mic_levels::Mic>,
+) -> (Vec<InputOption>, usize) {
+    use crate::mic_levels::Mic;
+    let mut options = vec![InputOption {
+        mic: None,
+        label: "Windows default".into(),
+    }];
+    for ep in inputs {
+        let mut label = ep.name.clone();
+        if inputs
+            .iter()
+            .any(|other| other.id != ep.id && other.name == ep.name)
+        {
+            let id = ep.id.trim_end_matches('}');
+            let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(id);
+            label = format!("[{suffix}] {label}");
+        }
+        options.push(InputOption {
+            mic: Some(Mic::from(ep)),
+            label,
+        });
+    }
+    let Some(mic) = fixed else {
+        return (options, 0);
+    };
+    if let Some(resolved) = mic.resolve(inputs)
+        && let Some(index) = options
+            .iter()
+            .position(|o| o.mic.as_ref() == Some(&resolved))
+    {
+        return (options, index);
+    }
+    let index = options.len();
+    options.push(InputOption {
+        mic: Some(mic.clone()),
+        label: format!("{} (unavailable)", mic.name),
+    });
+    (options, index)
 }
 unsafe fn paint_monitor(hwnd: HWND) {
     unsafe {
@@ -186,7 +217,17 @@ unsafe fn paint_monitor(hwnd: HWND) {
                 let m = m.borrow();
                 fill(h, rect, t.bg);
                 header(h, W, "Monitor", "Listen to your microphone in real time", t);
-                field(h, 65, "Microphone", name(&m.inputs, m.input), W, t);
+                field(
+                    h,
+                    65,
+                    "Microphone",
+                    m.inputs
+                        .get(m.input)
+                        .map(|o| o.label.as_str())
+                        .unwrap_or("Windows default"),
+                    W,
+                    t,
+                );
                 field(
                     h,
                     139,
@@ -282,10 +323,7 @@ fn pick(hwnd: HWND, input: bool) {
         let m = m.borrow();
         if input {
             (
-                m.inputs
-                    .iter()
-                    .map(|v| v.as_deref().unwrap_or("Windows default").to_owned())
-                    .collect::<Vec<_>>(),
+                m.inputs.iter().map(|o| o.label.clone()).collect::<Vec<_>>(),
                 m.input,
             )
         } else {
@@ -933,25 +971,20 @@ impl Popup {
         })
     }
     pub fn refresh_devices(&mut self, selection: &audio::Selection) {
-        let (input, _) = audio::device_names();
-        let resolved = selection
-            .input
-            .as_deref()
-            .and_then(audio::resolved_input_name)
-            .or_else(|| selection.input.clone());
+        let inputs = crate::system_output::list_inputs().unwrap_or_default();
         MON.with(|m| {
             let mut m = m.borrow_mut();
-            (m.inputs, m.input) = options(input, &resolved);
+            (m.inputs, m.input) = input_options(&inputs, selection.input.as_ref());
             (m.outputs, m.output) = output_options(&selection.output);
         });
         unsafe {
             InvalidateRect(self.hwnd, null(), 0);
         }
     }
-    pub fn selected_input(&self, index: usize) -> Option<Option<String>> {
+    pub fn selected_input(&self, index: usize) -> Option<Option<crate::mic_levels::Mic>> {
         let result = MON.with(|m| {
             let mut m = m.borrow_mut();
-            let v = m.inputs.get(index).cloned();
+            let v = m.inputs.get(index).map(|o| o.mic.clone());
             if v.is_some() {
                 m.input = index;
             }

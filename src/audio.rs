@@ -66,7 +66,7 @@ struct Devices {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Selection {
-    pub input: Option<String>,
+    pub input: Option<crate::mic_levels::Mic>,
     pub output: OutputChoice,
     pub mode: Mode,
 }
@@ -78,7 +78,7 @@ fn unique_name(endpoints: Vec<crate::system_output::Endpoint>, name: &str) -> Op
 // Windows adds a numeric instance prefix inside the endpoint name when
 // a USB microphone is moved to another port. Strip only that prefix,
 // preserving the endpoint kind and the entire model name.
-fn microphone_model(name: &str) -> String {
+pub(crate) fn microphone_model(name: &str) -> String {
     if let Some((kind, rest)) = name.split_once(" (")
         && let Some((number, model)) = rest.split_once("- ")
         && !number.is_empty()
@@ -89,7 +89,7 @@ fn microphone_model(name: &str) -> String {
     }
     name.to_lowercase()
 }
-fn resolve_input(
+pub(crate) fn resolve_input(
     endpoints: &[crate::system_output::Endpoint],
     selected: &str,
 ) -> Option<crate::system_output::Endpoint> {
@@ -106,9 +106,6 @@ fn resolve_input(
     let first = matches.next()?;
     // Never guess between two attached microphones with the same model.
     matches.next().is_none().then(|| first.clone())
-}
-pub fn resolved_input_name(selected: &str) -> Option<String> {
-    resolve_input(&crate::system_output::list_inputs().ok()?, selected).map(|e| e.name)
 }
 pub fn device_names() -> (Vec<String>, Vec<String>) {
     fn names(list: Result<Vec<crate::system_output::Endpoint>>) -> Vec<String> {
@@ -159,9 +156,9 @@ impl Resolver {
     }
     fn current(&mut self, selection: &Selection) -> Option<Devices> {
         let input_id = match &selection.input {
-            Some(name) => {
-                resolve_input(&crate::system_output::list_inputs().ok()?, name).map(|e| e.id)
-            }
+            Some(mic) => mic
+                .resolve(&crate::system_output::list_inputs().ok()?)
+                .map(|m| m.id),
             None => crate::system_output::default_capture_id().ok(),
         };
         let output_id = output_id(&selection.output);
@@ -211,10 +208,22 @@ pub fn report_output() -> Result<()> {
     let _com = system_output::Com::new()?;
     let config = crate::config::Config::load()?;
     let host = cpal::default_host();
-    if let Some(name) = &config.input_device {
-        let actual = resolved_input_name(name).unwrap_or_else(|| "Unavailable or ambiguous".into());
-        println!("Configured input: {name} | Resolved: {actual}");
-    }
+    let inputs = system_output::list_inputs()?;
+    let fixed = config.fixed_mic();
+    let name = fixed
+        .as_ref()
+        .map(|m| m.name.as_str())
+        .unwrap_or("Windows default");
+    let resolved = match &fixed {
+        Some(mic) => mic.resolve(&inputs).map(|m| m.name),
+        None => inputs.iter().find(|e| e.selected).map(|e| e.name.clone()),
+    };
+    let actual = resolved.unwrap_or_else(|| "Unavailable or ambiguous".into());
+    println!("Configured input: {name} | Resolved: {actual}");
+    let mut preview = config;
+    crate::mic_levels::Levels::default().sync(&mut preview, &inputs);
+    println!("Monitor volume: {}%", preview.volume_percent);
+    let config = preview;
     for (label, choice) in [
         ("Follow SoundFlow Output", OutputChoice::FollowSoundFlow),
         ("Windows default", OutputChoice::WindowsDefault),
@@ -243,7 +252,7 @@ pub fn report_output() -> Result<()> {
 }
 
 pub enum Event {
-    Ready(Arc<Counters>, String),
+    Ready(Arc<Counters>, String, String, Arc<AtomicU32>),
     Waiting,
 }
 
@@ -264,7 +273,6 @@ impl Drop for Controller {
 }
 impl Controller {
     pub fn start(
-        gain: Arc<AtomicU32>,
         delay_ms: Arc<AtomicU32>,
         on_event: Arc<dyn Fn(Event) + Send + Sync>,
         recovery_test: bool,
@@ -373,6 +381,7 @@ impl Controller {
                         let on_error = Arc::new(move |message| {
                             let _ = tx.send(message);
                         });
+                        let gain = Arc::new(AtomicU32::new(0));
                         match Audio::start(
                             &selected,
                             gain.clone(),
@@ -404,6 +413,8 @@ impl Controller {
                                 on_event(Event::Ready(
                                     audio.counters.clone(),
                                     selected.output_name.clone(),
+                                    selected.input_id.clone(),
+                                    gain,
                                 ));
                                 crate::log(&format!(
                                     "Audio connected: {} -> {}",
@@ -1011,7 +1022,7 @@ pub fn probe_latency() -> Result<()> {
     let _com = crate::system_output::Com::new()?;
     let config = crate::config::Config::load()?;
     let selection = Selection {
-        input: config.input_device.clone(),
+        input: config.fixed_mic(),
         output: config.output_choice(),
         mode: Mode::Balanced,
     };

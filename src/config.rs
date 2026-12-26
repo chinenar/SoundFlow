@@ -28,6 +28,8 @@ pub struct Config {
     pub delay_ms: u32,
     pub volume_percent: u32,
     pub input_device: Option<String>,
+    pub input_endpoint_id: Option<String>,
+    pub monitor_levels: Vec<crate::mic_levels::Level>,
     pub output_device: Option<String>,
     // None also supports migrating old configs with an explicit friendly name.
     pub output_mode: Option<OutputMode>,
@@ -41,6 +43,8 @@ impl Default for Config {
             link: crate::mirror::Pair::default(),
             volume_percent: 100,
             input_device: None,
+            input_endpoint_id: None,
+            monitor_levels: Vec::new(),
             output_device: None,
             output_mode: None,
             output_endpoint_id: None,

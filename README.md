@@ -4,7 +4,7 @@ A lightweight native Windows audio mixer, playback-device switcher and real-time
 
 ## Install on Windows
 
-1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.2.0-windows-x64.exe** (or the newer version's Setup EXE).
+1. Open the [Releases page](https://github.com/chinenar/SoundFlow/releases) and download **SoundFlow-Setup-v0.2.1-windows-x64.exe** (or the newer version's Setup EXE).
 2. Run the installer. Accept the MIT license, choose an installation folder, and select whether to start SoundFlow at login or create a desktop shortcut.
 3. Click **Install**, then **Finish** with Launch SoundFlow selected. Its icon appears in the notification area (System Tray). No administrator rights are required.
 4. Search **SoundFlow**, **SoundFlow Mixer**, or **SoundFlow Settings** in Start or PowerToys Command Palette's application search. If the icon is in the hidden-icons area, drag it onto the taskbar or enable it under Windows taskbar settings.
@@ -29,9 +29,15 @@ Link copies the shared-mode mix on the selected primary, including notifications
 
 Use mono or stereo primary playback and a shared-mode float mix. The copy uses a short stereo buffer and adapts to differences in device clocks. The primary signal stays on its normal path. On the recording PC, capture the HDMI audio once in OBS to avoid doubling.
 
+### Remember monitor volume per microphone
+
+Open **Monitor**, select a microphone and set **Monitor volume** (0–200%). SoundFlow remembers the level on this PC, including 0%. Choosing **Windows default** uses the same saved level as choosing that microphone directly. The monitor starts silent on each new stream until its level is ready.
+
+On upgrade the previously selected microphone keeps its old volume. Other microphones start at 100%. Windows recording levels, the monitor delay and the audio link volume stay independent. Matching uses the Windows endpoint ID. When USB renumbering changes the ID, a saved level can follow the model if there is only one matching saved profile and one matching connected input. Simultaneously connected microphones with identical names show short IDs in the picker.
+
 ### Other controls
 
-**Microphone reconnection:** when a selected USB microphone reappears with a different Windows numeric instance prefix (for example 4- to 5-), the monitor reconnects to the unique matching model if the original name is absent. Exact matches take priority. If multiple candidates match or the model changes, SoundFlow waits for manual selection rather than guessing. The saved choice is retained; the Monitor displays the resolved device. Fixed playback endpoint IDs are unchanged.
+**Microphone reconnection:** when a selected USB microphone reappears with a different Windows numeric instance prefix (for example 4- to 5-), the monitor reconnects to the unique matching model if the original name is absent. Exact matches take priority. If multiple candidates match or the model changes, SoundFlow waits for manual selection rather than guessing. The Monitor remembers the resolved endpoint and displays its current name. Fixed playback endpoint IDs are unchanged.
 
 **Monitor latency:** Settings > Monitor latency > Ultra Low / Balanced (default) / Stable, then Apply. The standard build sends native-rate timestamped capture samples straight to a bounded render queue, bypassing the processing worker and fixed 10 ms processing blocks. The renderer interpolates on the device clock and adapts its scheduling lead when timing becomes unstable. Profiles start with 2/5/12 ms of extra guard respectively, not 2/5/12 ms total latency. A profile change reconnects an active monitor. The Monitor status shows the estimated engine scheduling delay, not measured microphone-to-ear delay; driver, hardware, and Bluetooth transport can add latency. Zero requested delay remains the fastest allowed by the selected profile and device. The optional noise-cancellation build keeps its fixed-size block/filter path. The diagnostic --latency-probe compares the legacy block path and new profiles on the configured endpoints with muted output. Stop active monitoring before using this diagnostic.
 
@@ -98,7 +104,7 @@ Settings are stored locally under %APPDATA%\SoundFlow. Optional diagnostic logs 
 - Microphone monitoring uses shared-mode WASAPI; monitor gain is independent of system and application volume.
 - The mixer reads and writes Windows Core Audio endpoint and session volumes. Multiple sessions belonging to one application may show a range when their levels differ.
 - Changing the default endpoint uses an undocumented Windows audio policy interface. Windows updates can affect compatibility; apps with explicit routes may not follow the default.
-- Fixed monitor outputs use stable Windows endpoint IDs, including when friendly names are duplicated. Older saved names resolve only when unambiguous. Microphone selection still uses unique friendly names.
+- Fixed monitor outputs use stable Windows endpoint IDs, including when friendly names are duplicated. Older saved names resolve only when unambiguous. Microphones also use endpoint IDs with fallback for USB reconnection.
 - The optional upstream noise-cancellation feature is not included in the standard build or release and has not been independently validated.
 - This is a preview, not an independently audited production release.
 

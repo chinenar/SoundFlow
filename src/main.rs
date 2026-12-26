@@ -6,6 +6,7 @@ mod cli;
 mod config;
 mod dsp;
 mod latency;
+mod mic_levels;
 mod mirror;
 mod mixer_audio;
 mod mixer_icons;
@@ -243,6 +244,7 @@ fn run(cli: Cli) -> Result<()> {
         }
     });
 
+    let mut loaded = !smoke_test;
     let mut config = if smoke_test {
         config::Config {
             delay_ms: 375,
@@ -251,6 +253,7 @@ fn run(cli: Cli) -> Result<()> {
         }
     } else {
         config::Config::load().unwrap_or_else(|error| {
+            loaded = false;
             log(&format!(
                 "Could not load settings; using defaults: {error:#}"
             ));
@@ -261,9 +264,20 @@ fn run(cli: Cli) -> Result<()> {
         config.volume_percent = config.volume_percent.min(200);
         config.delay_ms = config.delay_ms.min(200);
     }
+    let mut levels = mic_levels::Levels::default();
+    if !smoke_test
+        && levels.sync(
+            &mut config,
+            &system_output::list_inputs().unwrap_or_default(),
+        )
+        && loaded
+        && let Err(e) = config.save()
+    {
+        log(&format!("Could not migrate monitor volume: {e:#}"));
+    }
     let initial_preferences = preferences::Preferences::load();
     let selection = Arc::new(Mutex::new(audio::Selection {
-        input: config.input_device.clone(),
+        input: config.fixed_mic(),
         output: config.output_choice(),
         mode: initial_preferences.latency,
     }));
@@ -278,10 +292,8 @@ fn run(cli: Cli) -> Result<()> {
     if smoke_test {
         state.enabled = false;
     }
-    let gain = Arc::new(AtomicU32::new(state.gain().to_bits()));
     let delay_ms = Arc::new(AtomicU32::new(config.delay_ms));
     let _audio = audio::Controller::start(
-        gain.clone(),
         delay_ms.clone(),
         on_event,
         recovery_test,
@@ -484,6 +496,11 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         let mut exit = false;
+        let timer_tick =
+            message.message == WM_TIMER && tooltip_timer != 0 && message.wParam == tooltip_timer;
+        let mut sync_input = timer_tick && unsafe { IsWindowVisible(popup.hwnd()) != 0 };
+        let mut save_input = false;
+        let mut change_volume = None;
         if !smoke_test {
             if message.message == TRAY_CLICK_MESSAGE {
                 popup.system_output_menu(tray.rect(), &mut config, &mut link);
@@ -496,7 +513,10 @@ fn run(cli: Cli) -> Result<()> {
                 continue;
             }
             match action {
-                popup::Action::Show => popup.show(&selection.lock().unwrap()),
+                popup::Action::Show => {
+                    sync_input = true;
+                    popup.show(&selection.lock().unwrap());
+                }
                 popup::Action::Settings => {
                     hotkeys.register_missing();
                     popup.show_settings(&hotkeys.prefs, &hotkeys.status());
@@ -528,7 +548,10 @@ fn run(cli: Cli) -> Result<()> {
                 popup::Action::MonitorMenu => {
                     popup.monitor_menu(tray.rect());
                 }
-                popup::Action::Refresh => popup.refresh_devices(&selection.lock().unwrap()),
+                popup::Action::Refresh => {
+                    sync_input = true;
+                    popup.refresh_devices(&selection.lock().unwrap());
+                }
                 popup::Action::Toggle => toggle = !toggle,
                 popup::Action::Delay(ms) if ms != config.delay_ms => {
                     delay_ms.store(ms, Ordering::Relaxed);
@@ -540,24 +563,12 @@ fn run(cli: Cli) -> Result<()> {
                         log(&format!("Settings save failed: {e:#}"));
                     }
                 }
-                popup::Action::Volume(percent) if percent != state.volume_percent => {
-                    state.volume_percent = percent;
-                    config.volume_percent = percent;
-                    gain.store(state.gain().to_bits(), Ordering::Relaxed);
-                    for (preset, item) in &volume_items {
-                        item.set_checked(*preset == percent);
-                    }
-                    if let Err(e) = config.save() {
-                        log(&format!("Settings save failed: {e:#}"));
-                    }
-                }
+                popup::Action::Volume(percent) => change_volume = Some(percent),
                 popup::Action::Input(index) => {
                     if let Some(choice) = popup.selected_input(index) {
-                        selection.lock().unwrap().input = choice.clone();
-                        config.input_device = choice;
-                        if let Err(e) = config.save() {
-                            log(&format!("Settings save failed: {e:#}"));
-                        }
+                        config.select_mic(choice.as_ref());
+                        sync_input = true;
+                        save_input = true;
                     }
                 }
                 popup::Action::Output(index) => {
@@ -574,6 +585,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         for event in menu_rx.try_iter() {
             if event.id == *open.id() && !smoke_test {
+                sync_input = true;
                 popup.show(&selection.lock().unwrap());
             }
             if event.id == *quit.id() {
@@ -595,15 +607,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             if let Some((percent, _)) = volume_items.iter().find(|(_, item)| event.id == *item.id())
             {
-                state.volume_percent = *percent;
-                config.volume_percent = *percent;
-                gain.store(state.gain().to_bits(), Ordering::Relaxed);
-                for (preset, item) in &volume_items {
-                    item.set_checked(preset == percent);
-                }
-                if !smoke_test && let Err(error) = config.save() {
-                    log(&format!("Could not save settings: {error:#}"));
-                }
+                change_volume = Some(*percent);
                 log(&format!("Volume selected: {percent}%"));
             }
         }
@@ -612,7 +616,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         for event in error_rx.try_iter() {
             match event {
-                audio::Event::Ready(current, output) => {
+                audio::Event::Ready(current, output, id, gain) => {
+                    levels.connect(id, gain);
+                    sync_input = true;
                     monitor_output = Some(output);
                     counters = Some(current);
                     connections += 1;
@@ -621,15 +627,32 @@ fn run(cli: Cli) -> Result<()> {
                     }
                 }
                 audio::Event::Waiting => {
+                    levels.disconnect();
                     monitor_output = None;
                     counters = None;
                 }
             }
             enabled.set_checked(state.enabled);
         }
+        if !smoke_test && (sync_input || toggle) {
+            let inputs = system_output::list_inputs().unwrap_or_default();
+            save_input |= levels.sync(&mut config, &inputs);
+            selection.lock().unwrap().input = config.fixed_mic();
+        }
+        if let Some(percent) = change_volume
+            && percent != config.volume_percent
+        {
+            levels.set(&mut config, percent);
+            save_input = true;
+        }
+        if config.volume_percent != state.volume_percent {
+            state.volume_percent = config.volume_percent;
+            for (preset, item) in &volume_items {
+                item.set_checked(*preset == state.volume_percent);
+            }
+        }
         if toggle && !smoke_test {
             state.toggle();
-            gain.store(state.gain().to_bits(), Ordering::Relaxed);
             monitoring.store(state.enabled, Ordering::Relaxed);
             if !state.enabled {
                 counters = None;
@@ -642,6 +665,13 @@ fn run(cli: Cli) -> Result<()> {
                 "Monitoring requested off"
             });
         }
+        levels.apply(state.gain());
+        if save_input
+            && loaded
+            && let Err(e) = config.save()
+        {
+            log(&format!("Could not save monitor settings: {e:#}"));
+        }
         if !smoke_test {
             tray_status.refresh(
                 &tray,
@@ -650,9 +680,7 @@ fn run(cli: Cli) -> Result<()> {
                 link.status(),
                 message.message == TRAY_CLICK_MESSAGE
                     || message.message == mouse_wheel::TRAY_WHEEL_MESSAGE
-                    || (message.message == WM_TIMER
-                        && tooltip_timer != 0
-                        && message.wParam == tooltip_timer),
+                    || timer_tick,
             );
         }
         popup.update(&state, counters.as_deref());
@@ -671,7 +699,7 @@ fn run(cli: Cli) -> Result<()> {
         return Err(error.into());
     }
     if smoke_test {
-        if gain.load(Ordering::Relaxed) != 0.0f32.to_bits() {
+        if !levels.muted() {
             bail!("Smoke test: changing volume unexpectedly unmuted playback");
         }
         let counters = counters
